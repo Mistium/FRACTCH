@@ -2988,6 +2988,10 @@ class Parser {
   }
 
   parsePostfixMethods(expr) {
+    return this.outsideScriptText(() => this.readPostfixMethods(expr));
+  }
+
+  readPostfixMethods(expr) {
     for (;;) {
       this.skipWS();
       if (this.peek() !== '.' || this.peek(1) === '.') return expr;
@@ -3073,6 +3077,11 @@ class Parser {
   }
 
   parsePrimary() {
+    const inScriptText = this.inScriptText;
+    return this.outsideScriptText(() => this.readPrimary(inScriptText));
+  }
+
+  readPrimary(inScriptText) {
     this.skipWS();
     if (this.eof())
       this.fail(
@@ -3102,9 +3111,9 @@ class Parser {
         'FR108'
       );
 
-    if (this.peek() === '[' && !this.inScriptText && !['sprites', 'lists', 'vars'].includes(word))
+    if (this.peek() === '[' && !inScriptText && !['sprites', 'lists', 'vars'].includes(word))
       return this.parseListPostfix(word);
-    const phrase = this.inScriptText ? null : this.tryReporterPhrase(word);
+    const phrase = inScriptText ? null : this.tryReporterPhrase(word);
     if (phrase) return phrase;
 
     if (word === 'true') return { type: 'boolean', value: true };
@@ -3503,7 +3512,7 @@ class Parser {
 
   parseParenExpr() {
     this.expectChar('(');
-    const e = this.outsideScriptText(() => this.parseInputValue());
+    const e = this.parseInputValue();
     this.skipWS();
     this.expectChar(')');
     if (e.type === 'call') annotate(e.value, 'inParens', true);
@@ -3633,10 +3642,6 @@ class Parser {
   }
 
   parseKeyedArgs() {
-    return this.outsideScriptText(() => this.readKeyedArgs());
-  }
-
-  readKeyedArgs() {
     const args = [];
     this.skipWS();
     if (this.peek() === ')') return args;

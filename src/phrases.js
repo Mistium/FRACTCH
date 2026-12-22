@@ -94,8 +94,7 @@ function simplePhrase(p, word) {
 
 function valuePhrase(p, word) {
   for (const [words, keyword, unit] of VALUE_BY_WORD.get(word) || []) {
-    if (!p.takeWords(words, () => p.atValueStart() && !(keyword.startsWith('turn') && p.peekSameLine() === '-')))
-      continue;
+    if (!p.takeWords(words, () => p.atValueStart())) continue;
     if (unit) p.unitWords = [unit, unit.replace(/s$/, '')];
     const node = p.parseKeywordStatement(keyword);
     if (PROPERTY_PHRASES.has(keyword)) node.propertyPhrase = words[0];

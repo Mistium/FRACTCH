@@ -82,6 +82,9 @@ const SAME = [
   ['glide 1 secs to x: 0 y: 5;', 'glideXY 1, 0, 5;'],
   ['turn right 15 degrees;', 'turn 15;'],
   ['turn left 15;', 'turnLeft 15;'],
+  ['turn right -5;', 'turn -5;'],
+  ['turn left -90 degrees;', 'turnLeft -90;'],
+  ['turn right -.5;', 'turn -.5;'],
   ['point in direction 90;', 'point 90;'],
   ['point towards mouse;', 'pointTowardsMouse;'],
   ['set x to 5;', 'setX 5;'],
@@ -337,12 +340,28 @@ test('js statements do not read not or [ as operators', () => {
       .map((a) => a.value.type);
   assert.deepEqual(kinds('js echo not found;'), ['ident', 'ident', 'ident']);
   assert.deepEqual(kinds('js inv[1];'), ['ident', 'json']);
+  for (const nested of [
+    'abs(inv[1])',
+    'abs(not score)',
+    'item(inv, inv[1])',
+    'upper(not found)',
+    'trim(a[1])',
+    '(a and b)',
+    'foo.bar(a or inv[1])',
+    '"ab".letter(inv[1])',
+    '`x${inv[1]}`',
+    '`x${not a}`',
+  ]) {
+    const { errors } = parseFractch(`js ${nested};`);
+    assert.deepEqual(errors, [], nested);
+    assert.deepEqual(kinds(`js ${nested};`), ['call'], nested);
+  }
 });
 
 test('unit words and phrase words do not swallow the next statement or a variable', async () => {
   const env = await editor('var right = 1;\nvar seconds = 1;\n' + CAT);
   assert.equal(write(env, 'wait 1 seconds = 5;').body, 'wait 1; seconds = 5;');
-  assert.equal(write(env, 'turn right -5;').body, 'turn right - 5;');
+  assert.equal(write(env, 'turn right - 5;').body, 'turn right - 5;');
 });
 
 test('fractch check accepts a sprite that is really called mouse', async () => {
