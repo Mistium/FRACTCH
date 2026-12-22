@@ -1,5 +1,6 @@
 import * as path from './pathUtils.js';
 import { toPromiseFs } from './fsAdapter.js';
+import { assignedVariables, ownNames, resolveNames } from './names.js';
 import { parseFractch } from './parse.js';
 import {
   buildBlocksFromCalls,
@@ -213,6 +214,7 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
   }
 
   const stageTarget = (manifest.targets || []).find((t) => t.isStage);
+  resolveBareNames(nameCollections, manifest, stageTarget, identToProccode, renamePlans);
 
   nameCollections.sort((a, b) => (b.target.isStage ? 1 : 0) - (a.target.isStage ? 1 : 0));
   for (const { target, scripts, cloudAliases } of nameCollections) {
@@ -1147,6 +1149,41 @@ export function collectNamesIntoManifest(target, scripts, cloudAliases, stage, m
 
   const broadcastOwner = stage || target;
   for (const name of broadcasts) ensureDictEntry(broadcastOwner.broadcasts, name, name, manifest);
+}
+
+function resolveBareNames(collections, manifest, stage, identToProccode, renamePlans) {
+  const names = (dict) => Object.values(dict || {}).map((entry) => (Array.isArray(entry) ? entry[0] : entry));
+  const assetSet = (list) => new Set((list || []).map((asset) => String(asset?.name ?? '')));
+  const sprites = new Set(
+    (manifest.targets || []).filter((t) => !t.isStage).map((t) => renamePlans.get(t.name) ?? t.name)
+  );
+  const assignedBy = (target) =>
+    assignedVariables(collections.filter((entry) => entry.target === target).flatMap((entry) => entry.scripts));
+  const stageNames = new Set([...names(stage?.variables), ...names(stage?.lists), ...assignedBy(stage)]);
+  const cloudNames = collections.flatMap((entry) => [...(entry.cloudAliases?.keys() || [])]);
+  for (const target of new Set(collections.map((entry) => entry.target))) {
+    const known = new Set([
+      ...stageNames,
+      ...cloudNames,
+      ...names(target.variables),
+      ...names(target.lists),
+      ...assignedBy(target),
+    ]);
+    const assets = {
+      sprites,
+      costumes: assetSet(target.costumes),
+      backdrops: assetSet(stage?.costumes),
+      sounds: assetSet(target.sounds),
+    };
+    for (const calls of collections.filter((entry) => entry.target === target).flatMap((entry) => entry.scripts)) {
+      const own = ownNames(calls);
+      resolveNames(calls, {
+        isDeclared: (name) => known.has(name) || own.has(name),
+        isCustomBlock: (name) => !!identToProccode.get(target.name)?.has(name),
+        assets,
+      });
+    }
+  }
 }
 
 function collectListIterations(nodes, found = []) {

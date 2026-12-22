@@ -34,6 +34,14 @@ import {
   statementAnchor,
 } from './membership.js';
 import { STDLIB_MODULES, STDLIB_METHODS, resolveStdlibModules } from './stdlib/index.js';
+import {
+  assignedVariables,
+  assignsSpriteProperty,
+  BLOCK_FUNCTION_NAMES,
+  findMisreadCode,
+  ownNames,
+  resolveNames,
+} from './names.js';
 import { diagnostic, makeLineIndex, rangeExtra } from './diagnostics.js';
 import { KNOWN_OPCODES, MENU_OPCODES, VALIDATED_NAMESPACES } from './knownOpcodes.js';
 import {
@@ -88,6 +96,16 @@ const ASSET_MENUS = {
   },
   sound_sounds_menu: { field: 'SOUND_MENU', list: 'sounds', kind: 'sound', stage: false, specials: [] },
 };
+
+function assetNames(context, target, stage) {
+  const names = (list) => new Set((list || []).map((item) => String(item?.name ?? '')));
+  return {
+    sprites: names(contextTargets(context).filter((t) => !t.isStage)),
+    costumes: names(target.costumes),
+    backdrops: names((stage || target).costumes),
+    sounds: names(target.sounds),
+  };
+}
 
 const LIST_KEEP_ITEMS = 100;
 const LIST_KEEP_BYTES = 4096;
@@ -1661,6 +1679,7 @@ export function buildTarget(context, targetId, text, inputOpts = {}) {
       returns: procByCode.get(b.mutation.proccode)?.returns,
     });
   }
+  const liveOpcodes = new Set(Object.values(view.blocks).map((b) => b?.opcode));
   const identMap = new Map();
   for (const info of procByCode.values()) identMap.set(info.ident, null);
   for (const [code, info] of procByCode) identMap.set(info.ident, code);
@@ -1698,6 +1717,18 @@ export function buildTarget(context, targetId, text, inputOpts = {}) {
     rewriteIdentOrMethod(s.calls, names, listNames, nsMap, (code, message, extra) =>
       report(code, message, { line: extra?.line ?? 1, severity: extra?.severity })
     );
+  }
+
+  const assets = assetNames(context, target, stage);
+  const assignedInText = assignedVariables(textScripts.map((s) => s.calls));
+  const isGlobalName = (name) => scopeNames.has(name) || listNames.has(name);
+  for (const s of textScripts) {
+    const own = ownNames(s.calls);
+    resolveNames(s.calls, {
+      isDeclared: (name) => isGlobalName(name) || assignedInText.has(name) || own.has(name),
+      isCustomBlock: (name) => identMap.has(name),
+      assets,
+    });
   }
 
   const prevScripts = [];
@@ -1989,6 +2020,13 @@ export function buildTarget(context, targetId, text, inputOpts = {}) {
       const entry = table.byOpcode.get(opcode);
       if (opcode === '__bare_value') {
         const word = String(b.fields?.VALUE?.[0] ?? '');
+        if (identMap.has(word)) {
+          report('FR203', `'${word}' is a custom block, so it needs parentheses`, {
+            ...at(span),
+            hint: `write ${word}();`,
+          });
+          continue;
+        }
         const near = /^[A-Za-z_]\w*$/.test(word)
           ? closestMatch(
               word,
@@ -2038,6 +2076,14 @@ export function buildTarget(context, targetId, text, inputOpts = {}) {
         (BUILTIN_NAMESPACES.has(ns) || VALIDATED_NAMESPACES.has(ns) || table.byOpcode.has(opcode));
       if (builtin || !ns) {
         const known = table.byOpcode.has(opcode) || KNOWN_OPCODES.has(opcode);
+        if (!known && !ns && !liveOpcodes.has(opcode)) {
+          const near = closestMatch(opcode, [...identMap.keys(), ...BLOCK_FUNCTION_NAMES], 3);
+          report('FR201', `there is no block called '${opcode}'${near ? ` - did you mean '${near}'?` : ''}`, {
+            ...at(span),
+            hint: `to make your own block, add def @${opcode}() { ... }`,
+          });
+          continue;
+        }
         if (!known && VALIDATED_NAMESPACES.has(ns)) {
           const pool = [...(table.provided ? table.byOpcode.keys() : KNOWN_OPCODES)].filter((o) =>
             o.startsWith(`${ns}_`)
@@ -2235,11 +2281,13 @@ export function buildTarget(context, targetId, text, inputOpts = {}) {
           const name = a.value.name;
           if (scope.has(name) || declared(name)) continue;
           if (assignOpcodes.has(opcode)) {
-            report('FR213', `assigning creates a new variable '${name}'`, {
-              ...at(span),
-              hint: 'declare it at the top of the file to make the intent explicit',
-              fix: declareFix(name),
-            });
+            if (!assignsSpriteProperty(node)) {
+              report('FR213', `assigning creates a new variable '${name}'`, {
+                ...at(span),
+                hint: 'declare it at the top of the file to make the intent explicit',
+                fix: declareFix(name),
+              });
+            }
             scope.add(name);
             implicitVars.add(name);
           }
@@ -2315,6 +2363,21 @@ export function buildTarget(context, targetId, text, inputOpts = {}) {
       }
       return;
     }
+    const own = ownNames(s.calls);
+    findMisreadCode(
+      s.calls,
+      { isDeclared: (name) => isGlobalName(name) || own.has(name), assets },
+      (code, message, d) =>
+        report(code, message, {
+          ...at(d.span || s.span),
+          hint: d.hint,
+          severity: d.severity,
+          fix: d.edits && {
+            title: d.fixTitle,
+            edits: d.edits.map(([from, to, replacement]) => ({ text: replacement, ...rangeExtra(index, from, to) })),
+          },
+        })
+    );
     checkNames(s);
     for (const name of implicitVars) {
       if (varMap.has(name)) continue;

@@ -3,13 +3,14 @@ import { toPromiseFs } from './fsAdapter.js';
 import { parseFractch, closestMatch } from './parse.js';
 import { checkFractch } from './lint.js';
 import { DIAGNOSTIC_CODES, makeLineIndex } from './diagnostics.js';
+import { assignedVariables, findMisreadCode, ownNames, resolveNames } from './names.js';
 import { LIST_METHOD_OPS } from './buildBlocks.js';
 import { KNOWN_OPCODES, MENU_OPCODES, VALIDATED_NAMESPACES } from './knownOpcodes.js';
 import { STDLIB_METHODS, STDLIB_MODULE_META } from './stdlib/index.js';
 
-function problem(code, file, line, col, message, hint) {
+function problem(code, file, line, col, message, hint, severity = null) {
   return {
-    severity: DIAGNOSTIC_CODES[code]?.severity || 'error',
+    severity: severity || DIAGNOSTIC_CODES[code]?.severity || 'error',
     code,
     file,
     line,
@@ -80,6 +81,7 @@ export async function checkProject({ buildDir, fs: fsLike }) {
   }
 
   const perTarget = new Map();
+  const parsedFiles = [];
   const targetState = (name) => {
     if (!perTarget.has(name))
       perTarget.set(name, {
@@ -138,12 +140,7 @@ export async function checkProject({ buildDir, fs: fsLike }) {
     const st = targetState(target);
     for (const d of parsed.varDecls || []) (d.isList ? st.lists : st.vars).add(d.name);
     Object.assign(st.packages, parsed.importNamespaces || {});
-    for (const script of parsed.scripts || []) {
-      const locals = new Set();
-      const lineIndex = makeLineIndex(text);
-      const lineAt = (offset) => lineIndex.position(offset ?? 0).line;
-      collectScriptFacts(script.calls, rel, st, locals, lineAt, push);
-    }
+    parsedFiles.push({ rel, st, parsed, text, spriteName: parsed.spriteProps?.name ?? target });
 
     for (const decl of [...(parsed.assets?.costumes || []), ...(parsed.assets?.sounds || [])]) {
       const kind = parsed.assets.costumes.includes(decl) ? 'costume' : 'sound';
@@ -165,6 +162,7 @@ export async function checkProject({ buildDir, fs: fsLike }) {
   }
 
   const stage = perTarget.get('Stage');
+  checkScripts(parsedFiles, stage, push, problems);
   for (const [, st] of perTarget) {
     for (const u of st.methodUses) {
       const pkgId = st.packages[u.ident];
@@ -256,6 +254,40 @@ export async function checkProject({ buildDir, fs: fsLike }) {
 
   problems.sort((a, b) => (a.file === b.file ? (a.line || 0) - (b.line || 0) : a.file < b.file ? -1 : 1));
   return { files: files.length, problems, sources };
+}
+
+function checkScripts(files, stage, push, problems) {
+  const scriptsOf = (st) =>
+    files.filter((f) => f.st === st).flatMap((f) => (f.parsed.scripts || []).map((s) => s.calls));
+  const assigned = new Map();
+  for (const { st } of files) if (!assigned.has(st)) assigned.set(st, assignedVariables(scriptsOf(st)));
+  const customBlocks = new Map();
+  for (const { st, parsed } of files) {
+    if (!customBlocks.has(st)) customBlocks.set(st, new Set());
+    for (const script of parsed.scripts || [])
+      for (const node of script.calls) if (node?.type === 'procDef') customBlocks.get(st).add(node.ident);
+  }
+  const sprites = new Set(files.filter((f) => f.st !== stage).map((f) => f.spriteName));
+  for (const { rel, st, parsed, text } of files) {
+    const lineIndex = makeLineIndex(text);
+    const lineAt = (offset) => lineIndex.position(offset ?? 0).line;
+    const isGlobal = (name) => [st, stage].some((t) => t && (t.vars.has(name) || t.lists.has(name)));
+    const isAssigned = (name) => [st, stage].some((t) => t && assigned.get(t)?.has(name));
+    for (const script of parsed.scripts || []) {
+      const own = ownNames(script.calls);
+      const isDeclared = (name) => isGlobal(name) || own.has(name);
+      resolveNames(script.calls, {
+        isDeclared: (name) => isDeclared(name) || isAssigned(name),
+        isCustomBlock: (name) => customBlocks.get(st).has(name),
+        assets: { sprites },
+      });
+      findMisreadCode(script.calls, { isDeclared, assets: null }, (code, message, d) => {
+        const { line, column } = lineIndex.position(d.span?.[0] ?? 0);
+        problems.push(problem(code, rel, line, column, message, d.hint, d.severity));
+      });
+      collectScriptFacts(script.calls, rel, st, new Set(), lineAt, push);
+    }
+  }
 }
 
 const opcodeNamespace = (opcode) => {

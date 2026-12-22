@@ -4,6 +4,33 @@ A `.fractch` file holds any number of scripts plus asset declarations. Both comm
 
 Strings are `"double-quoted"` with `\" \\ \n \t \r` escapes, or `"""raw triple-quoted"""`; raw strings run to the next `"""` with real newlines and no escape processing (emitted automatically for values containing newlines).
 
+## Write it the way the block reads
+
+Most Scratch blocks can be typed the way they are worded in the editor. These are other spellings of the forms listed under [Statements](#statements); they build the same blocks, and Fractch writes the short form when it converts a project.
+
+| You can type | Same as |
+|---|---|
+| `go to x: 10 y: 20`, `go to 10, 20` | `gotoXY 10, 20` |
+| `go to mouse`, `go to random`, `go to Player` | `gotoMouse`, `gotoRandom`, `goto "Player"` |
+| `glide 1 secs to x: 0 y: 0` | `glideXY 1, 0, 0` |
+| `turn right 15 degrees`, `turn left 15` | `turn 15`, `turnLeft 15` |
+| `point in direction 90`, `point towards mouse` | `point 90`, `pointTowardsMouse` |
+| `set x to 5`, `change y by 10` (also `size`, `volume`, `pen size`), `set pen color to c` | `setX 5`, `changeY 10`, `setPenColor c` |
+| `set score to 0`, `change score by 1` | `score = 0`, `score += 1` |
+| `set ghost effect to 50`, `change ghost effect by 5` | `setEffect ghost to 50`, `changeEffect ghost by 5` |
+| `next costume`, `switch costume to "walk"` | `nextCostume`, `costume "walk"` |
+| `go to front layer`, `go forward 1 layers` | `goFront`, `goForward 1` |
+| `play sound "pop" until done`, `start sound "pop"` | `playSoundUntilDone "pop"`, `playSound "pop"` |
+| `wait 1 seconds`, `wait until c`, `repeat 10 times { }`, `repeat until c { }`, `if c then { }` | `wait 1`, `waitUntil c`, `repeat 10 { }`, `until c { }`, `if c { }` |
+| `ask "name?" and wait`, `broadcast hit and wait` | `ask "name?"`, `broadcastWait hit` |
+| `create clone of myself`, `delete this clone` | `cloneMyself`, `deleteClone` |
+| `stop this script`, `stop other scripts in sprite` | `return`, `stop otherScriptsInSprite` |
+| `add "a" to inv`, `delete 1 of inv`, `delete all of inv` | `append(inv, "a")`, `delete(inv, 1)`, `clear(inv)` |
+| `insert "a" at 1 of inv`, `replace item 1 of inv with "b"` | `insert(inv, 1, "a")`, `replace(inv, 1, "b")` |
+| `touching edge`, `touching mouse`, `key space pressed`, `mouse down` | `touchingEdge()`, `touchingMouse()`, `keyPressed("space")`, `mouseDown()` |
+
+`set x to 5` always moves the sprite, even when you have a variable called `x`; use `x = 5` for the variable.
+
 ## Scripts
 
 ```txt
@@ -88,10 +115,12 @@ comment "hello" size 350x170;                     // workspace comment
 score = 0;                  // set (identifier-safe names)
 score += 1;                 // change by
 score -= 1;                 // change by the negation
+score++;   score--;         // change by 1 or -1
 say score;                  // bare reads
 vars["Fancy Name!"] = 1;    // any name at all
 local temp = 10;            // script-local: packs to a namespaced real
 temp += 1;                  // variable (local_1_temp), invisible to other scripts
+let speed = 5;              // same as local
 ```
 
 `local` names shadow globals within their script; `vars["name"]` always means the global.
@@ -106,7 +135,8 @@ for names that aren't identifiers):
 append(inv, v);       delete(inv, i);      insert(inv, i, v);
 replace(inv, i, v);   clear(inv);          showList(inv);   hideList(inv);
 
-item(inv, i)          // the i-th item (1-based); get(inv, i) is the same
+item(inv, i)          // the i-th item (1-based); inv[i] and get(inv, i) are the same
+inv[i] = v;           // same as replace(inv, i, v)
 inv.length            hasItem(inv, v)      indexOf(inv, v)
 lists["inv"]          // the whole-list contents reporter
 ```
@@ -120,7 +150,9 @@ the function forms. Packages and their namespaces are in [packages.md](packages.
 
 ## Expressions
 
-Infix with the usual precedence, left-associative: `||` < `&&` < `== != < > <= >=` < `++` (string join) < `+ -` < `* / %`. Prefix `!` negates. `++` and `+` are distinct because Scratch's join and add are different blocks.
+Infix with the usual precedence, left-associative: `||` < `&&` < `== != < > <= >=` < `++` (string join) < `+ -` < `* / %`. Prefix `!` negates. `++` and `+` are distinct because Scratch's join and add are different blocks; adding text with `+` is a warning ([FR231](errors.md#fr231)) with a fix that joins it.
+
+`and`, `or` and `not` can be written instead of `&&`, `||` and `!`. `not` covers the whole comparison after it, so `not a == b` means `!(a == b)`. Inside the condition of `if`, `while`, `until` and `waitUntil`, a single `=` compares.
 
 For join chains, a template such as `` `Packed ${order} (${position})` `` compiles to the same left-associated `operator_join` blocks. The source generator uses it only when it preserves every join; ordinary `++` remains available. See [High-level abstractions](abstractions.md).
 
@@ -136,7 +168,13 @@ Chains of the same operator such as `a + b + c` or `x ++ y ++ z` are one block i
 
 Functions: `length(s)`, `contains(a, b)`, `random(from, to)`, `clamp(n, min, max)`, `round(n)`, `min(...)`, `max(...)`, and the math ops `abs floor ceiling sqrt sin cos tan asin acos atan ln log exp exp10`. `pi()` and `newline()` are the MistWarp constant blocks.
 
-Reporters with no inputs are written as calls: `xPosition() yPosition() direction() size() volume() costumes() answer() timer() loudness() mouseX() mouseY() mouseDown() username() daysSince2000()`, `costumeNumber() costumeName() backdropNumber() backdropName()`, `currentYear() currentMonth() currentDate() currentDayOfWeek() currentHour() currentMinute() currentSecond()`. Menu reporters: `touching("Sprite") touchingMouse() touchingEdge() distanceTo("Sprite") distanceToMouse() keyPressed("space") touchingColor(c) colorTouchingColor(a, b)`. `not(x)` parses too, but `!x` / `!=` / `<=` / `>=` are preferred. The letter-of-string reporter is a method: `s.letter(i)` (1-based); the legacy `letter(i, s)` function form still parses but re-emits as `s.letter(i)`.
+Text functions: `upper(s)`, `lower(s)`, `trim(s)`, `letters(s, from, to)`, `positionOf(s, part)`, `replaceText(s, old, new)`, `repeatText(s, times)`.
+
+Reporters with no inputs are written as calls: `xPosition() yPosition() direction() size() volume() costumes() answer() timer() loudness() mouseX() mouseY() mouseDown() username() userId() online() daysSince2000() stageWidth() stageHeight()`, `costumeNumber() costumeName() backdropNumber() backdropName()`, `currentYear() currentMonth() currentDate() currentDayOfWeek() currentHour() currentMinute() currentSecond()`. Menu reporters: `touching("Sprite") touchingMouse() touchingEdge() distanceTo("Sprite") distanceToMouse() keyPressed("space") touchingColor(c) colorTouchingColor(a, b)`. `not(x)` parses too, but `!x` / `!=` / `<=` / `>=` are preferred. 
+
+The parentheses of a reporter with no inputs can be left out, as in `say answer;`, unless a variable, list, local or parameter has that name. In a sprite, key, costume or sound menu the quotes can be left out too when the name is one word: `goto Player`, `keyPressed(space)`, `touching(mouse)`. `mouse`, `edge`, `random` and `myself` are the menu's special options; `"edge"` in quotes is a sprite called edge.
+
+The letter-of-string reporter is a method: `s.letter(i)` (1-based); the legacy `letter(i, s)` function form still parses but re-emits as `s.letter(i)`.
 
 Another sprite's state reads like the list syntax (this is `sensing_of` under the hood):
 
@@ -179,6 +217,7 @@ Control flow:
 ```txt
 if c { } else if c2 { } else { }              // else-if chains nest if_else blocks
 forever { }              repeat n { }         for i in n { }        break;
+                          // counts 1 to n; for i in 1..n is the same
 every 0.03 seconds { }   // forever with a leading wait block
 for value in items { }   // iterate over a declared list
 for value in items using index { } // also expose its 1-based index
@@ -301,6 +340,8 @@ when flag {
   @Spin(2);
 }
 ```
+
+In a call the `@` can be left out: `Spin(2);`. The parentheses can be left out only together with no arguments and the `@`: `@reset;`.
 
 Attributes after the parameter list, any order: quoted proccode (only needed when it isn't just the name + `%s` placeholders), `warp` (bare = on), `returns=2` (boolean-shaped reporter custom block; round reporters are inferred from being called in expression position), `color="#hex"`, `at x,y`. A param whose display name isn't a clean identifier is written `ident("Display Name")`; body references use the identifier, or `arg("Display Name")` for names that can't be identifiers.
 

@@ -61,9 +61,9 @@ when flag {
   score = 0;
   goto 0, -100;
   forever {
-    if sensing.keypressed(KEY_OPTION: sensing.keyoptions("space")) {
-      sound.play(SOUND_MENU: sound.sounds_menu("jump"));
-      change_y 40;
+    if key space pressed {
+      play sound "jump";
+      change y by 40;
       score += 1;
       say "score: " ++ score;
     }
@@ -76,9 +76,9 @@ when broadcast GameOver {
 }
 
 def @reset() {
-  lists["obstacles"].clear();
+  clear(obstacles);
   goto 0, -100;
 }
 ```
 
-See the [syntax reference](syntax.md) for everything else.
+You can type most blocks the way they read in Scratch. See the [syntax reference](syntax.md) for everything else.

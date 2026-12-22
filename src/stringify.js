@@ -80,6 +80,8 @@ const RESERVED_WORDS = new Set([
   'color',
   'returns',
   'not',
+  'and',
+  'or',
   'round',
   'raw',
 ]);
@@ -214,6 +216,10 @@ const NULLARY_REPORTER_EMIT = {
   sensing_mousedown: 'mouseDown',
   sensing_username: 'username',
   sensing_dayssince2000: 'daysSince2000',
+  sensing_stagewidth: 'stageWidth',
+  sensing_stageheight: 'stageHeight',
+  sensing_online: 'online',
+  sensing_userid: 'userId',
 };
 
 const FIELD_REPORTER_EMIT = {
@@ -252,6 +258,11 @@ const REPORTER_MENU_EMIT = {
 const REPORTER_FUNC_EMIT = {
   sensing_touchingcolor: ['touchingColor', ['COLOR']],
   sensing_coloristouchingcolor: ['colorTouchingColor', ['COLOR', 'COLOR2']],
+  operator_trim: ['trim', ['STRING']],
+  operator_letters_of: ['letters', ['STRING', 'LETTER1', 'LETTER2']],
+  operator_replace: ['replaceText', ['STRING', 'SUBSTRING', 'REPLACE']],
+  operator_index_of: ['positionOf', ['STRING', 'SUBSTRING']],
+  operator_repeat: ['repeatText', ['STRING', 'REPEAT']],
 };
 
 function listRefText(name) {
@@ -995,6 +1006,12 @@ export function createStringifier(context = {}) {
       if (inputKeys.length === keys.length && keys.every((k) => k in block.inputs)) {
         const args = keys.map((k) => inputValueText(block.inputs[k], subgraph, k)).join(', ');
         return { text: `${name}(${args})`, prec: ATOM_PREC };
+      }
+    }
+    if (op === 'operator_change_case' && inputKeys.length === 1 && block.inputs.STRING && fieldKeys.length === 1) {
+      const name = { uppercase: 'upper', lowercase: 'lower' }[block.fields.CASE?.[0]];
+      if (name) {
+        return { text: `${name}(${inputValueText(block.inputs.STRING, subgraph, 'STRING')})`, prec: ATOM_PREC };
       }
     }
     if (REPORTER_MENU_EMIT[op] && !fieldKeys.length) {

@@ -1,5 +1,6 @@
 import { isBooleanInput, isHiddenShadowOpcode } from './shadowDefaults.js';
 import { STDLIB_METHODS } from './stdlib/index.js';
+import { PHRASE_WORDS, parsePhrase } from './phrases.js';
 
 function snakeToCamel(s) {
   return s.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
@@ -261,6 +262,10 @@ const REPORTER_NULLARY = {
   mouseDown: 'sensing_mousedown',
   username: 'sensing_username',
   daysSince2000: 'sensing_dayssince2000',
+  stageWidth: 'sensing_stagewidth',
+  stageHeight: 'sensing_stageheight',
+  online: 'sensing_online',
+  userId: 'sensing_userid',
 };
 const REPORTER_FIELD = {
   costumeNumber: ['looks_costumenumbername', 'NUMBER_NAME', 'number'],
@@ -286,7 +291,13 @@ const REPORTER_MENU_SUGAR = {
 const REPORTER_FUNC_SUGAR = {
   touchingColor: ['sensing_touchingcolor', ['COLOR']],
   colorTouchingColor: ['sensing_coloristouchingcolor', ['COLOR', 'COLOR2']],
+  trim: ['operator_trim', ['STRING']],
+  letters: ['operator_letters_of', ['STRING', 'LETTER1', 'LETTER2']],
+  replaceText: ['operator_replace', ['STRING', 'SUBSTRING', 'REPLACE']],
+  positionOf: ['operator_index_of', ['STRING', 'SUBSTRING']],
+  repeatText: ['operator_repeat', ['STRING', 'REPEAT']],
 };
+const REPORTER_CASE_SUGAR = { upper: 'uppercase', lower: 'lowercase' };
 
 const HIDDEN_VALUE_TYPES = new Set(['string', 'number', 'json', 'broadcast', 'call']);
 const VISIBLE_LITERAL_TYPES = new Set(['string', 'number', 'json', 'null', 'broadcast']);
@@ -349,6 +360,9 @@ const BINARY_OPS = {
   '/': 6,
   '%': 6,
 };
+const WORD_OPS = { and: '&&', or: '||' };
+const COMPARISON_PREC = 3;
+const TIME_UNITS = ['seconds', 'second', 'secs', 'sec'];
 const TWO_CHAR_OPS = new Set(['==', '!=', '<=', '>=', '&&', '||', '..', '++']);
 const ONE_CHAR_OPS = new Set(['+', '-', '*', '/', '%', '<', '>']);
 
@@ -1089,7 +1103,7 @@ class Parser {
           this.errors.push(
             this.makeError(
               `'${word}' only works at the top level of a file, not inside a script`,
-              'move it out of the { } block',
+              'move it out of the { } block, or write local name = ...; for a variable only this script uses',
               'FR124',
               stmtStart,
               this.i
@@ -1297,6 +1311,19 @@ class Parser {
 
     const word = this.peekWord();
 
+    if (PHRASE_WORDS.has(word)) {
+      const save = this.snapshot();
+      const line = this.lineAt(this.i);
+      this.tryIdentifier();
+      const node = parsePhrase(this, word);
+      this.unitWords = null;
+      if (node) {
+        if (node.line == null) node.line = line;
+        return node;
+      }
+      this.restore(save);
+    }
+
     let isKeyword = STATEMENT_KEYWORDS.has(word);
     if (word === 'region') {
       const save = this.snapshot();
@@ -1389,8 +1416,18 @@ class Parser {
 
     if (word) {
       const save = this.snapshot();
+      const nameFrom = this.i;
       this.tryIdentifier();
+      if (this.peek() === '[') {
+        const item = this.tryListItemAssignment(word);
+        if (item) return item;
+        this.restore(save);
+        this.tryIdentifier();
+      }
       this.skipWS();
+      const step = this.tryStepOperator();
+      if (step)
+        return this.variableStatement('change', word, false, { type: 'number', value: step, raw: String(step) });
       if (this.peek() === '+' && this.peek(1) === '+' && this.peek(2) === '=') {
         this.i += 3;
         const v = this.parseInputValue();
@@ -1399,12 +1436,11 @@ class Parser {
       }
       if (this.peek() === '+' && this.peek(1) === '=') {
         this.i += 2;
+        this.skipWS();
+        const valueFrom = this.i;
         const v = this.parseInputValue();
         this.tryChar(';');
-        return makeCall('data_changevariableby', [
-          keyedField('VARIABLE', { type: 'ident', name: word }),
-          keyedInput('VALUE', v),
-        ]);
+        return { ...this.variableStatement('change', word, false, v), assignment: { op: '+=', nameFrom, valueFrom } };
       }
 
       if (this.peek() === '-' && this.peek(1) === '=') {
@@ -1428,12 +1464,11 @@ class Parser {
       }
       if (this.peek() === '=' && this.peek(1) !== '=') {
         this.i++;
+        this.skipWS();
+        const valueFrom = this.i;
         const v = this.parseInputValue();
         this.tryChar(';');
-        return makeCall('data_setvariableto', [
-          keyedField('VARIABLE', { type: 'ident', name: word }),
-          keyedInput('VALUE', v),
-        ]);
+        return { ...this.variableStatement('set', word, false, v), assignment: { op: '=', nameFrom, valueFrom } };
       }
       this.restore(save);
     }
@@ -1483,6 +1518,176 @@ class Parser {
     }
     this.tryChar(';');
     return { type: 'assetDecl', kind, value };
+  }
+
+  peekSameLine() {
+    let j = this.i;
+    while (this.s[j] === ' ' || this.s[j] === '\t') j++;
+    return this.s[j];
+  }
+
+  atStatementEnd() {
+    const ch = this.peekSameLine();
+    if (ch === undefined || ch === ';' || ch === '\n' || ch === '\r' || ch === '}') return true;
+    const at = this.s.indexOf(ch, this.i);
+    return ch === '/' && (this.s[at + 1] === '/' || this.s[at + 1] === '*');
+  }
+
+  atValueStart() {
+    const ch = this.peekSameLine();
+    if (ch === undefined) return false;
+    if (/[A-Za-z0-9_"`@(]/.test(ch)) return true;
+    return (ch === '-' || ch === '.') && /[0-9.]/.test(this.s[this.s.indexOf(ch, this.i) + 1] ?? '');
+  }
+
+  takeWords(words, then = () => true) {
+    const save = this.i;
+    for (const word of words) {
+      const ch = this.peekSameLine();
+      if (ch === undefined || !isIdentStart(ch.charCodeAt(0)) || this.tryIdentifier() !== word) {
+        this.i = save;
+        return false;
+      }
+    }
+    if (!then()) {
+      this.i = save;
+      return false;
+    }
+    return true;
+  }
+
+  takeAnyWord(words) {
+    return words.some((word) => this.takeWords([word]));
+  }
+
+  takeUnit() {
+    if (this.unitWords) this.takeAnyWord(this.unitWords);
+    this.unitWords = null;
+  }
+
+  needWord(word, example) {
+    if (!this.takeWords([word])) {
+      this.fail(`expected '${word}' but found ${this.describeHere()}`, `example: ${example}`);
+    }
+  }
+
+  takeLabel(name) {
+    return this.takeWords([name], () => this.peek() === ':' && ++this.i);
+  }
+
+  tryStepOperator() {
+    const op = this.s.slice(this.i, this.i + 2);
+    if (op !== '++' && op !== '--') return 0;
+    this.i += 2;
+    if (this.atStatementEnd()) {
+      this.tryChar(';');
+      return op === '++' ? 1 : -1;
+    }
+    this.i -= 2;
+    return 0;
+  }
+
+  tryListItemAssignment(name) {
+    this.i++;
+    const index = this.parseExpr();
+    this.expectChar(']');
+    this.skipWS();
+    if (this.peek() !== '=' || this.peek(1) === '=') return null;
+    this.i++;
+    const item = this.parseInputValue();
+    return this.listStatement('data_replaceitemoflist', { INDEX: index, ITEM: item }, name);
+  }
+
+  tryCallParens() {
+    this.skipWS();
+    if (this.peek() !== '(') return false;
+    const save = this.i;
+    const warningCount = this.warnings.length;
+    this.i++;
+    let isCall = false;
+    try {
+      this.parseInputValue();
+      this.skipWS();
+      isCall = this.peek() === ',';
+    } catch {
+      isCall = false;
+    }
+    this.warnings.length = warningCount;
+    this.i = isCall ? save + 1 : save;
+    return isCall;
+  }
+
+  parseCoordinates() {
+    this.takeLabel('x');
+    const x = this.parseInputValue();
+    this.skipWS();
+    if (this.peek() === ',') {
+      this.i++;
+      this.takeLabel('y');
+      return { x, y: this.parseInputValue() };
+    }
+    return this.takeLabel('y') ? { x, y: this.parseInputValue() } : { x, y: null };
+  }
+
+  countOfRange(range) {
+    if (range?.type !== 'call' || range.value.infix?.op !== '..') return range;
+    const [from, to] = range.value.args.map((arg) => arg.value);
+    if (from.type !== 'number' || from.value !== 1) {
+      this.fail(
+        "a 'for' loop always counts from 1",
+        'write for i in 10 { ... } and add to i inside the loop to start somewhere else',
+        'FR115'
+      );
+    }
+    return to;
+  }
+
+  parseCondition() {
+    const outer = this.inCondition;
+    this.inCondition = true;
+    try {
+      return this.parseExpr();
+    } finally {
+      this.inCondition = outer;
+    }
+  }
+
+  parseListName() {
+    const ref = this.parsePrimary();
+    if (ref.type !== 'ident' && ref.type !== 'list')
+      this.fail('expected the name of a list', 'write the list name, or lists["my list"]', 'FR106');
+    return ref.name;
+  }
+
+  listStatement(opcode, inputs, name = this.parseListName()) {
+    this.tryChar(';');
+    return makeCall(opcode, [
+      ...Object.entries(inputs).map(([key, value]) => keyedInput(key, value)),
+      keyedField('LIST', { type: 'list', name, id: null }),
+    ]);
+  }
+
+  variableStatement(kind, name, quoted, value) {
+    return makeCall(kind === 'set' ? 'data_setvariableto' : 'data_changevariableby', [
+      keyedField('VARIABLE', quoted ? { type: 'array', value: [name] } : { type: 'ident', name }),
+      keyedInput('VALUE', value),
+    ]);
+  }
+
+  effectStatement(kind, name, value) {
+    return makeCall(kind === 'set' ? 'looks_seteffectto' : 'looks_changeeffectby', [
+      keyedInput(kind === 'set' ? 'VALUE' : 'CHANGE', value),
+      keyedField('EFFECT', { type: 'array', value: [parseEffectName(name)] }),
+    ]);
+  }
+
+  fieldStatement(opcode, field, value) {
+    return makeCall(opcode, [keyedField(field, { type: 'array', value: [value] })]);
+  }
+
+  menuStatement(word, value) {
+    const [opcode, inputKey, menuOpcode] = MENU_ALIASES[word];
+    return makeCall(opcode, [keyedInput(inputKey, menuInputNode(menuOpcode, value))]);
   }
 
   parseNameToken() {
@@ -1587,8 +1792,7 @@ class Parser {
         return this.parseSingleBranch('control_forever');
       case 'every': {
         const duration = this.parseInputValue();
-        this.skipWS();
-        if (this.peekWord() === 'seconds') this.tryIdentifier();
+        this.takeAnyWord(TIME_UNITS);
         const body = this.parseBraceBody();
         return makeCall('control_forever', [
           branchArg('substack', [makeCall('control_wait', [keyedInput('DURATION', duration)]), ...body]),
@@ -1618,7 +1822,9 @@ class Parser {
         return makeCall('control_default', [branchArg('substack', body)]);
       }
       case 'repeat': {
+        if (this.takeWords(['until'])) return this.parseKeywordStatement('until');
         const times = this.parseInputValue();
+        this.takeWords(['times']);
         const body = this.parseBraceBody();
         return makeCall('control_repeat', [keyedInput('TIMES', times), branchArg('substack', body)]);
       }
@@ -1627,6 +1833,13 @@ class Parser {
         const paired = this.peek() === '(';
         let indexName = null;
         if (paired) this.i++;
+        if (paired && ['let', 'var', 'const', 'int'].includes(this.peekWord())) {
+          this.fail(
+            "a 'for' loop counts up from 1 on its own",
+            'write for i in 10 { ... } to count from 1 to 10',
+            'FR115'
+          );
+        }
         if (paired) indexName = this.expectIdentifier(`after 'for ('`);
         if (paired) this.expectChar(',');
         const name = this.expectIdentifier(`after 'for'`);
@@ -1654,7 +1867,8 @@ class Parser {
             this.restore(start);
           }
         }
-        const count = characters ? null : this.parseInputValue();
+        const range = characters ? null : this.parseInputValue();
+        const count = this.countOfRange(range);
         this.skipWS();
         if (this.peekWord() === 'using') {
           if (paired) this.fail("a paired 'for' loop already has an index name", null, 'FR115');
@@ -1697,7 +1911,7 @@ class Parser {
           keyedField('VARIABLE', { type: 'ident', name }),
           branchArg('substack', body),
         ]);
-        if (count.type === 'ident' || count.type === 'list') {
+        if (range === count && (count.type === 'ident' || count.type === 'list')) {
           call.listIteration = {
             valueName: name,
             listName: count.name,
@@ -1710,12 +1924,12 @@ class Parser {
         return call;
       }
       case 'until': {
-        const cond = this.parseExpr();
+        const cond = this.parseCondition();
         const body = this.parseBraceBody();
         return makeCall('control_repeat_until', [keyedInput('CONDITION', cond), branchArg('substack', body)]);
       }
       case 'while': {
-        const cond = this.parseExpr();
+        const cond = this.parseCondition();
         const body = this.parseBraceBody();
         return makeCall('control_while', [keyedInput('CONDITION', cond), branchArg('substack', body)]);
       }
@@ -1726,19 +1940,27 @@ class Parser {
           while (this.peek() === ' ' || this.peek() === '\t') this.i++;
           if (this.eof() || this.peek() === ';' || this.peek() === '\n' || this.peek() === '\r' || this.peek() === '}')
             break;
-          values.push(this.parseInputValue());
+          this.inScriptText = true;
+          try {
+            values.push(this.parseInputValue());
+          } finally {
+            this.inScriptText = false;
+          }
           if (this.lineAt(this.i) > commandLine) break;
         }
         this.tryChar(';');
         return values.length ? makeVariadicCall('patching_jscommand', values, 'ARG') : null;
       }
       case 'wait': {
+        if (this.takeWords(['until'], () => this.atValueStart() || this.peekSameLine() === '!'))
+          return this.parseKeywordStatement('wait_until');
         const v = this.parseInputValue();
+        this.takeAnyWord(TIME_UNITS);
         this.tryChar(';');
         return makeCall('control_wait', [keyedInput('DURATION', v)]);
       }
       case 'wait_until': {
-        const v = this.parseExpr();
+        const v = this.parseCondition();
         this.tryChar(';');
         return makeCall('control_wait_until', [keyedInput('CONDITION', v)]);
       }
@@ -1767,8 +1989,9 @@ class Parser {
       }
       case 'broadcast': {
         const v = broadcastName(this.parseInputValue());
+        const waits = this.takeWords(['and', 'wait']);
         this.tryChar(';');
-        return makeCall('event_broadcast', [keyedInput('BROADCAST_INPUT', v)]);
+        return makeCall(waits ? 'event_broadcastandwait' : 'event_broadcast', [keyedInput('BROADCAST_INPUT', v)]);
       }
       case 'broadcast_wait': {
         const v = broadcastName(this.parseInputValue());
@@ -1947,6 +2170,7 @@ class Parser {
         if (this.peekWord() === 'for') {
           this.tryIdentifier();
           const secs = this.parseInputValue();
+          this.takeAnyWord(TIME_UNITS);
           this.tryChar(';');
           return makeCall(word === 'say' ? 'looks_sayforsecs' : 'looks_thinkforsecs', [
             keyedInput('MESSAGE', v),
@@ -1963,9 +2187,11 @@ class Parser {
         return makeCall('motion_goto', [keyedInput('TO', menuValueNode('motion_goto_menu', sentinel))]);
       }
       case 'goto_xy': {
+        const parens = this.tryCallParens();
         const x = this.parseInputValue();
         this.tryChar(',');
         const y = this.parseInputValue();
+        if (parens) this.expectChar(')');
         this.tryChar(';');
         return makeCall('motion_gotoxy', [keyedInput('X', x), keyedInput('Y', y)]);
       }
@@ -1987,11 +2213,10 @@ class Parser {
         ]);
       }
       case 'goto': {
-        const first = this.parseInputValue();
-        this.skipWS();
-        if (this.peek() === ',') {
-          this.tryChar(',');
-          const y = this.parseInputValue();
+        const parens = this.tryCallParens();
+        const { x: first, y } = this.parseCoordinates();
+        if (parens) this.expectChar(')');
+        if (y) {
           this.tryChar(';');
           return makeCall('motion_gotoxy', [keyedInput('X', first), keyedInput('Y', y)]);
         }
@@ -2020,14 +2245,12 @@ class Parser {
       case 'glide_to':
       case 'glide': {
         const secs = this.parseInputValue();
+        this.takeAnyWord(TIME_UNITS);
         this.skipWS();
         if (word === 'glide_to') this.tryChar(',');
         else if (this.peekWord() === 'to') this.tryIdentifier();
-        const first = this.parseInputValue();
-        this.skipWS();
-        if (this.peek() === ',') {
-          this.tryChar(',');
-          const y = this.parseInputValue();
+        const { x: first, y } = this.parseCoordinates();
+        if (y) {
           this.tryChar(';');
           return makeCall('motion_glidesecstoxy', [
             keyedInput('SECS', secs),
@@ -2082,10 +2305,7 @@ class Parser {
         this.tryChar(';');
         if (v == null && word === 'clone') v = { type: 'string', value: '_myself_' };
         if (v == null) this.fail(`'${word}' needs a value`, `example: ${word} "name";`, 'FR111');
-        if (v.type === 'string') {
-          v = { type: 'call', value: makeCall(menuOpcode, [{ kind: 'positional', value: v }]) };
-        }
-        return makeCall(opcode, [keyedInput(inputKey, v)]);
+        return makeCall(opcode, [keyedInput(inputKey, menuInputNode(menuOpcode, v))]);
       }
       case 'point_towards_mouse':
       case 'point_towards_random': {
@@ -2431,6 +2651,8 @@ class Parser {
         if (UNARY_ALIASES[word]) {
           const [opcode, inputKey] = UNARY_ALIASES[word];
           const v = this.parseInputValue();
+          this.takeUnit();
+          if (word === 'ask') this.takeWords(['and', 'wait']);
           this.tryChar(';');
           return makeCall(opcode, [keyedInput(inputKey, v)]);
         }
@@ -2442,6 +2664,7 @@ class Parser {
         if (UNARY_FIELD_ALIASES[word]) {
           const [opcode, inputKey, fieldKey, fieldValue] = UNARY_FIELD_ALIASES[word];
           const v = this.parseInputValue();
+          this.takeUnit();
           this.tryChar(';');
           return makeCall(opcode, [
             keyedInput(inputKey, v),
@@ -2555,7 +2778,8 @@ class Parser {
   }
 
   parseIf() {
-    const cond = this.parseExpr();
+    const cond = this.parseCondition();
+    this.takeWords(['then']);
     const thenBody = this.parseBraceBody();
     this.skipWS();
     const save = this.snapshot();
@@ -2681,11 +2905,14 @@ class Parser {
 
   parseBinaryFrom(left, minPrec, start = null) {
     for (;;) {
-      const op = this.peekBinaryOp();
-      if (!op || BINARY_OPS[op] < minPrec) break;
-      this.i += op.length;
+      const found = this.peekBinaryOp();
+      if (!found || BINARY_OPS[found.op] < minPrec) break;
+      const { op, length } = found;
+      const at = this.i;
+      this.i += length;
       const right = this.parseBinaryExpr(BINARY_OPS[op] + 1);
       left = combineBinary(left, op, right);
+      if (op === '+' || op === '..') annotate(left.value, 'infix', { op, at });
       if (start != null) markSpan(left, start, this.i);
     }
     return left;
@@ -2694,10 +2921,29 @@ class Parser {
   peekBinaryOp() {
     this.skipWS();
     const two = this.s.slice(this.i, this.i + 2);
-    if (TWO_CHAR_OPS.has(two)) return two;
+    if (TWO_CHAR_OPS.has(two)) return { op: two, length: 2 };
     const one = this.peek();
-    if (one && ONE_CHAR_OPS.has(one)) return one;
-    return null;
+    if (one && ONE_CHAR_OPS.has(one)) return { op: one, length: 1 };
+    if (one === '=' && this.inCondition) return { op: '==', length: 1 };
+    return this.peekWordOp();
+  }
+
+  peekWordOp() {
+    if (this.inScriptText) return null;
+    const word = this.peekWord();
+    const op = Object.hasOwn(WORD_OPS, word) ? WORD_OPS[word] : null;
+    if (!op) return null;
+    const save = this.i;
+    this.i += word.length;
+    const waits = this.takeWords(['wait'], () => this.atStatementEnd());
+    const isName = /^[ \t]*(=(?!=)|[+-]=|\+\+|--|\.[A-Za-z]|\[)/.test(this.s.slice(this.i, this.i + 40));
+    this.i = save;
+    return waits || isName ? null : { op, length: word.length };
+  }
+
+  atWordNot() {
+    if (this.peekWord() !== 'not') return false;
+    return /^not[ \t]+[A-Za-z0-9_"`@!]/.test(this.s.slice(this.i, this.i + 40));
   }
 
   parseUnaryExpr() {
@@ -2706,6 +2952,15 @@ class Parser {
     if (this.peek() === '!' && this.peek(1) !== '=') {
       this.i++;
       const operand = this.parseUnaryExpr();
+      return markSpan(
+        { type: 'call', value: makeCall('operator_not', [keyedInput('OPERAND', operand)]) },
+        start,
+        this.i
+      );
+    }
+    if (this.atWordNot()) {
+      this.tryIdentifier();
+      const operand = this.parseBinaryExpr(COMPARISON_PREC);
       return markSpan(
         { type: 'call', value: makeCall('operator_not', [keyedInput('OPERAND', operand)]) },
         start,
@@ -2811,7 +3066,11 @@ class Parser {
     const ch = this.peek();
 
     if (ch === '(') return this.parseParenExpr();
-    if (ch === '"') return { type: 'string', value: this.parseStringLiteral() };
+    if (ch === '"') {
+      const from = this.i;
+      const value = this.parseStringLiteral();
+      return { type: 'string', value, span: [from, this.i] };
+    }
     if (ch === '`') return this.parseTemplateLiteral();
     if (ch === '@') return this.parseProcCallExpr();
     if (ch === '[' || ch === '{') return { type: 'json', value: this.readJSONValue() };
@@ -2825,6 +3084,10 @@ class Parser {
         'values are numbers, "strings", variable names, vars["..."], lists["..."], or block calls like sensing.timer()',
         'FR108'
       );
+
+    if (this.peek() === '[' && !['sprites', 'lists', 'vars'].includes(word)) return this.parseListPostfix(word);
+    const phrase = this.inScriptText ? null : this.tryReporterPhrase(word);
+    if (phrase) return phrase;
 
     if (word === 'true') return { type: 'boolean', value: true };
     if (word === 'false') return { type: 'boolean', value: false };
@@ -3009,6 +3272,18 @@ class Parser {
       this.expectChar(')');
       return { type: 'call', value: makeCall(opcode, [keyedInput(key, v)]) };
     }
+    if (Object.hasOwn(REPORTER_CASE_SUGAR, word) && this.peek() === '(') {
+      this.i++;
+      const text = this.parseInputValue();
+      this.expectChar(')');
+      return {
+        type: 'call',
+        value: makeCall('operator_change_case', [
+          keyedInput('STRING', text),
+          keyedField('CASE', { type: 'array', value: [REPORTER_CASE_SUGAR[word]] }),
+        ]),
+      };
+    }
     if (REPORTER_FUNC_SUGAR[word] && this.peek() === '(') {
       const [opcode, keys] = REPORTER_FUNC_SUGAR[word];
       this.i++;
@@ -3073,6 +3348,7 @@ class Parser {
       return { type: 'call', value: makeCall(callee, args, this.lineAt(wordStart)) };
     }
 
+    if (callee !== word) this.failPropertyRead(word, callee.slice(word.length + 1));
     if (callee !== word)
       this.fail(
         `'${callee.replace(/_/g, '.')}' looks like a block but has no (arguments)`,
@@ -3081,6 +3357,51 @@ class Parser {
       );
 
     return { type: 'ident', name: word };
+  }
+
+  failPropertyRead(owner, property) {
+    if (owner === 'mouse' && (property === 'x' || property === 'y')) {
+      this.fail(`'mouse.${property}' is not a value`, `write mouse${property.toUpperCase()}`, 'FR105');
+    }
+    if (SPRITE_PROPS[camelToSnake(property)]) {
+      this.fail(
+        `'${owner}.${property}' is not a value`,
+        `to read another sprite, write sprites["${owner}"].${property}`,
+        'FR105'
+      );
+    }
+  }
+
+  tryReporterPhrase(word) {
+    if (word === 'mouse' && this.takeWords(['down'])) {
+      return { type: 'call', value: makeCall(REPORTER_NULLARY.mouseDown, []) };
+    }
+    if (word === 'key') return this.tryKeyPhrase();
+    if (word !== 'touching') return null;
+    const [opcode, key, menuOpcode] = REPORTER_MENU_SUGAR.touching;
+    let target = null;
+    if (this.takeWords(['edge'])) target = menuValueNode(menuOpcode, '_edge_');
+    else if (this.takeWords(['mouse', 'pointer']) || this.takeWords(['mouse']))
+      target = menuValueNode(menuOpcode, '_mouse_');
+    else if (this.peekSameLine() === '"') target = menuInputNode(menuOpcode, this.parsePrimary());
+    return target && { type: 'call', value: makeCall(opcode, [keyedInput(key, target)]) };
+  }
+
+  tryKeyPhrase() {
+    const save = this.i;
+    const [opcode, key, menuOpcode] = REPORTER_MENU_SUGAR.keyPressed;
+    const words = [];
+    if (this.peekSameLine() === '"') words.push(this.parseStringLiteral());
+    else
+      while (words.length < 2 && this.atValueStart() && this.peekWord() !== 'pressed') words.push(this.tryIdentifier());
+    if (words.length && !words.includes(null) && this.takeWords(['pressed'])) {
+      return {
+        type: 'call',
+        value: makeCall(opcode, [keyedInput(key, menuValueNode(menuOpcode, words.join(' ')))]),
+      };
+    }
+    this.i = save;
+    return null;
   }
 
   parseListPostfix(name) {
@@ -3149,9 +3470,12 @@ class Parser {
     const startPos = this.i;
     this.expectChar('@');
     const ident = this.expectIdentifier();
-    this.expectChar('(');
-    const args = this.parseKeyedArgs();
-    this.expectChar(')');
+    let args = [];
+    if (this.peekSameLine() === '(' || !this.atStatementEnd()) {
+      this.expectChar('(');
+      args = this.parseKeyedArgs();
+      this.expectChar(')');
+    }
     return {
       type: 'call',
       value: { type: 'call', callee: { type: 'procedureCall', name: ident, line: this.lineAt(startPos) }, args },
@@ -3160,9 +3484,10 @@ class Parser {
 
   parseParenExpr() {
     this.expectChar('(');
-    const e = this.parseInputValue();
+    const e = this.outsideScriptText(() => this.parseInputValue());
     this.skipWS();
     this.expectChar(')');
+    if (e.type === 'call') annotate(e.value, 'inParens', true);
     return e;
   }
 
@@ -3278,7 +3603,21 @@ class Parser {
     this.fail('unterminated template string', null, 'FR118');
   }
 
+  outsideScriptText(parse) {
+    const outer = this.inScriptText;
+    this.inScriptText = false;
+    try {
+      return parse();
+    } finally {
+      this.inScriptText = outer;
+    }
+  }
+
   parseKeyedArgs() {
+    return this.outsideScriptText(() => this.readKeyedArgs());
+  }
+
+  readKeyedArgs() {
     const args = [];
     this.skipWS();
     if (this.peek() === ')') return args;
@@ -3437,6 +3776,10 @@ function isIdentPart(c) {
   return isIdentStart(c) || (c >= 48 && c <= 57);
 }
 
+function annotate(node, key, value) {
+  Object.defineProperty(node, key, { value, configurable: true });
+}
+
 function markSpan(node, start, end) {
   if (node && node.type === 'call' && node.value && !node.value.span) node.value.span = [start, end];
   return node;
@@ -3502,7 +3845,11 @@ function menuValueNode(menuOpcode, value) {
   return { type: 'call', value: makeCall(menuOpcode, [{ kind: 'positional', value: { type: 'string', value } }]) };
 }
 function menuInputNode(menuOpcode, node) {
-  if (node && node.type === 'string') return menuValueNode(menuOpcode, node.value);
+  if (node && node.type === 'string') {
+    const menu = menuValueNode(menuOpcode, node.value);
+    menu.value.textSpan = node.span;
+    return menu;
+  }
   return node;
 }
 function keyedInput(key, value) {
@@ -3552,7 +3899,8 @@ export const ALIAS_TABLES = {
   REPORTER_FIELD,
   REPORTER_MENU_SUGAR,
   REPORTER_FUNC_SUGAR,
+  REPORTER_CASE_SUGAR,
   SPRITE_PROPS,
 };
 
-export { snakeToCamel };
+export { makeCall, menuValueNode, snakeToCamel };

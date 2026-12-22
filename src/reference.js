@@ -67,6 +67,8 @@ export function languageReference() {
   }
   for (const [name, [opcode, keys]] of Object.entries(ALIAS_TABLES.REPORTER_FUNC_SUGAR))
     add(name, 'reporter', opcode, keys);
+  for (const name of Object.keys(ALIAS_TABLES.REPORTER_CASE_SUGAR))
+    add(name, 'reporter', 'operator_change_case', ['STRING']);
   for (const [name, prop] of Object.entries(ALIAS_TABLES.SPRITE_PROPS)) {
     add(`.${snakeToCamel(name)}`, 'property', 'sensing_of', [prop], [`.${name}`]);
   }
