@@ -188,12 +188,11 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
         });
         registerProcDefs(procArgMaps, identToProccode, procMetaMaps, manifestName, s.calls);
       });
-      if (!hasManifest)
-        nameCollections.push({
-          target: manifestTarget,
-          scripts: fileScripts.map((script) => script.calls),
-          cloudAliases: cloudAliasMaps.get(manifestName),
-        });
+      nameCollections.push({
+        target: manifestTarget,
+        scripts: fileScripts.map((script) => script.calls),
+        cloudAliases: cloudAliasMaps.get(manifestName),
+      });
       for (const imp of parsed.imports || []) {
         if (!STDLIB_MODULES[imp]) continue;
         if (!stdlibImports.has(manifestName)) stdlibImports.set(manifestName, new Set());
@@ -217,7 +216,7 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
   resolveBareNames(nameCollections, manifest, stageTarget, identToProccode, renamePlans);
 
   nameCollections.sort((a, b) => (b.target.isStage ? 1 : 0) - (a.target.isStage ? 1 : 0));
-  for (const { target, scripts, cloudAliases } of nameCollections) {
+  for (const { target, scripts, cloudAliases } of hasManifest ? [] : nameCollections) {
     collectNamesIntoManifest(target, scripts, cloudAliases, stageTarget, manifest);
   }
 

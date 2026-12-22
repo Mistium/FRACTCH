@@ -217,7 +217,7 @@ Control flow:
 ```txt
 if c { } else if c2 { } else { }              // else-if chains nest if_else blocks
 forever { }              repeat n { }         for i in n { }        break;
-                          // counts 1 to n; for i in 1..n is the same
+                          // counts 1 to n; for i in 1..n is the same (.. here is a range, not a join)
 every 0.03 seconds { }   // forever with a leading wait block
 for value in items { }   // iterate over a declared list
 for value in items using index { } // also expose its 1-based index

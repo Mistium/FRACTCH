@@ -94,7 +94,8 @@ function simplePhrase(p, word) {
 
 function valuePhrase(p, word) {
   for (const [words, keyword, unit] of VALUE_BY_WORD.get(word) || []) {
-    if (!p.takeWords(words, () => p.atValueStart())) continue;
+    if (!p.takeWords(words, () => p.atValueStart() && !(keyword.startsWith('turn') && p.peekSameLine() === '-')))
+      continue;
     if (unit) p.unitWords = [unit, unit.replace(/s$/, '')];
     const node = p.parseKeywordStatement(keyword);
     if (PROPERTY_PHRASES.has(keyword)) node.propertyPhrase = words[0];
@@ -148,11 +149,7 @@ function variableOrEffectPhrase(p, word) {
 }
 
 function listPhrase(p, word) {
-  const start = p.snapshot();
-  if (!p.atValueStart() || p.tryCallParens()) {
-    p.restore(start);
-    return null;
-  }
+  if (!p.atValueStart() || p.isCallWithoutWord({ add: 'to', delete: 'of', insert: 'at' }[word])) return null;
   const opcode = LIST_OPCODES[word];
   if (word === 'add') {
     const item = p.parseInputValue();

@@ -1557,7 +1557,7 @@ class Parser {
   }
 
   takeAnyWord(words) {
-    return words.some((word) => this.takeWords([word]));
+    return words.some((word) => this.takeWords([word], () => !/[=+\-.([]/.test(this.peekSameLine() ?? '')));
   }
 
   takeUnit() {
@@ -1614,6 +1614,22 @@ class Parser {
     }
     this.warnings.length = warningCount;
     this.i = isCall ? save + 1 : save;
+    return isCall;
+  }
+
+  isCallWithoutWord(word) {
+    if (this.peekSameLine() !== '(') return false;
+    const save = this.i;
+    const warningCount = this.warnings.length;
+    let isCall = true;
+    try {
+      this.parseInputValue();
+      isCall = !this.takeWords([word]);
+    } catch {
+      isCall = true;
+    }
+    this.warnings.length = warningCount;
+    this.i = save;
     return isCall;
   }
 
@@ -1822,7 +1838,8 @@ class Parser {
         return makeCall('control_default', [branchArg('substack', body)]);
       }
       case 'repeat': {
-        if (this.takeWords(['until'])) return this.parseKeywordStatement('until');
+        if (this.takeWords(['until'], () => this.atValueStart() || this.peekSameLine() === '!'))
+          return this.parseKeywordStatement('until');
         const times = this.parseInputValue();
         this.takeWords(['times']);
         const body = this.parseBraceBody();
@@ -2942,7 +2959,7 @@ class Parser {
   }
 
   atWordNot() {
-    if (this.peekWord() !== 'not') return false;
+    if (this.inScriptText || this.peekWord() !== 'not') return false;
     return /^not[ \t]+[A-Za-z0-9_"`@!]/.test(this.s.slice(this.i, this.i + 40));
   }
 
@@ -3085,7 +3102,8 @@ class Parser {
         'FR108'
       );
 
-    if (this.peek() === '[' && !['sprites', 'lists', 'vars'].includes(word)) return this.parseListPostfix(word);
+    if (this.peek() === '[' && !this.inScriptText && !['sprites', 'lists', 'vars'].includes(word))
+      return this.parseListPostfix(word);
     const phrase = this.inScriptText ? null : this.tryReporterPhrase(word);
     if (phrase) return phrase;
 
@@ -3272,7 +3290,8 @@ class Parser {
       this.expectChar(')');
       return { type: 'call', value: makeCall(opcode, [keyedInput(key, v)]) };
     }
-    if (Object.hasOwn(REPORTER_CASE_SUGAR, word) && this.peek() === '(') {
+    const hasArguments = this.peek() === '(' && !/^\(\s*\)/.test(this.s.slice(this.i, this.i + 200));
+    if (Object.hasOwn(REPORTER_CASE_SUGAR, word) && hasArguments) {
       this.i++;
       const text = this.parseInputValue();
       this.expectChar(')');
@@ -3284,7 +3303,7 @@ class Parser {
         ]),
       };
     }
-    if (REPORTER_FUNC_SUGAR[word] && this.peek() === '(') {
+    if (Object.hasOwn(REPORTER_FUNC_SUGAR, word) && hasArguments) {
       const [opcode, keys] = REPORTER_FUNC_SUGAR[word];
       this.i++;
       const args = [];

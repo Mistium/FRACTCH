@@ -198,7 +198,7 @@ function checkPropertyPhrase(node, isDeclared, report) {
   });
 }
 
-function checkSpriteMenu(node, assets, report) {
+function checkSpriteMenu(node, { assets, checksSprites = true }, report) {
   const slot = Object.hasOwn(MENU_SLOTS, node.callee?.name ?? '') ? MENU_SLOTS[node.callee.name] : null;
   if (!slot || slot[2] !== 'sprites') return;
   const [key, menuOpcode, , words] = slot;
@@ -218,7 +218,7 @@ function checkSpriteMenu(node, assets, report) {
     });
     return;
   }
-  if (!assets?.sprites) return;
+  if (!assets?.sprites || !checksSprites) return;
   const near = closestMatch(name, [...assets.sprites], 3);
   report(
     'FR207',
@@ -236,7 +236,8 @@ function checkSpriteMenu(node, assets, report) {
   );
 }
 
-export function findMisreadCode(calls, { isDeclared, assets }, report) {
+export function findMisreadCode(calls, env, report) {
+  const { isDeclared } = env;
   const seen = new Set();
   const visitValue = (v) => {
     if (v?.type === 'call') visitCall(v.value);
@@ -247,7 +248,7 @@ export function findMisreadCode(calls, { isDeclared, assets }, report) {
     checkAddition(node, seen, report);
     checkAssignment(node, isDeclared, report);
     checkPropertyPhrase(node, isDeclared, report);
-    checkSpriteMenu(node, assets, report);
+    checkSpriteMenu(node, env, report);
     eachChild(node, visitValue, visitCall);
   };
   for (const node of calls || []) visitCall(node);

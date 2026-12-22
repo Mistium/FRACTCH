@@ -281,7 +281,7 @@ function checkScripts(files, stage, push, problems) {
         isCustomBlock: (name) => customBlocks.get(st).has(name),
         assets: { sprites },
       });
-      findMisreadCode(script.calls, { isDeclared, assets: null }, (code, message, d) => {
+      findMisreadCode(script.calls, { isDeclared, assets: { sprites }, checksSprites: false }, (code, message, d) => {
         const { line, column } = lineIndex.position(d.span?.[0] ?? 0);
         problems.push(problem(code, rel, line, column, message, d.hint, d.severity));
       });

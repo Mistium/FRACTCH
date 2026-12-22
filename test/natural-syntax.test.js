@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseFractch } from '../src/parse.js';
 import { checkProject } from '../src/check.js';
+import { buildProjectFromBuildDir } from '../src/pack.js';
 import { emitTarget, buildTarget } from '../src/target.js';
 import { liveContext } from './helpers/live-context.js';
 import { packFiles } from './helpers/project.js';
@@ -282,6 +283,76 @@ test('fractch check reports the same mistakes', async () => {
         ['FR207', 'warning', 5],
       ]
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('folders with a manifest.json resolve the same names', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fractch-manifest-'));
+  try {
+    const target = (name, isStage) => ({
+      isStage,
+      name,
+      variables: {},
+      lists: {},
+      broadcasts: {},
+      blocks: {},
+      comments: {},
+      currentCostume: 0,
+      costumes: [{ name: 'idle', assetId: 'a', md5ext: 'a.svg', dataFormat: 'svg' }],
+      sounds: [],
+    });
+    const manifest = { targets: [target('Stage', true), target('Cat', false)], monitors: [], extensions: [], meta: {} };
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest));
+    fs.mkdirSync(path.join(dir, 'Cat'));
+    fs.writeFileSync(
+      path.join(dir, 'Cat', 'main.fractch'),
+      'when flag {\n  reset();\n  say timer;\n  switch costume to idle;\n  if keyPressed(space) { hide; }\n}\ndef @reset() {\n  hide;\n}\n'
+    );
+    const built = await buildProjectFromBuildDir({ buildDir: dir, fs, prune: false });
+    const blocks = Object.values(built.manifest.targets.find((t) => t.name === 'Cat').blocks);
+    const opcodes = blocks.map((b) => b.opcode);
+    for (const opcode of ['procedures_call', 'sensing_timer']) assert.ok(opcodes.includes(opcode), opcode);
+    assert.ok(!opcodes.includes('reset'));
+    assert.ok(blocks.some((b) => b.fields?.COSTUME?.[0] === 'idle'));
+    assert.ok(blocks.some((b) => b.fields?.KEY_OPTION?.[0] === 'space'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('custom blocks named like phrases and functions can be called without @', async () => {
+  const env = await editor('def @add(x) {\n  hide;\n}\ndef @trim() {\n  hide;\n}\n' + CAT);
+  assert.equal(write(env, 'add(1);').body, '@add(1);');
+  assert.equal(write(env, 'add("x");').body, '@add("x");');
+  assert.equal(write(env, 'add (1 + 2) to inv;').body, 'append(inv, 1 + 2);');
+  assert.equal(write(env, 'trim();').body, '@trim();');
+});
+
+test('js statements do not read not or [ as operators', () => {
+  const kinds = (text) =>
+    parseFractch(text)
+      .calls[0].args.filter((a) => a.key.startsWith('ARG'))
+      .map((a) => a.value.type);
+  assert.deepEqual(kinds('js echo not found;'), ['ident', 'ident', 'ident']);
+  assert.deepEqual(kinds('js inv[1];'), ['ident', 'json']);
+});
+
+test('unit words and phrase words do not swallow the next statement or a variable', async () => {
+  const env = await editor('var right = 1;\nvar seconds = 1;\n' + CAT);
+  assert.equal(write(env, 'wait 1 seconds = 5;').body, 'wait 1; seconds = 5;');
+  assert.equal(write(env, 'turn right -5;').body, 'turn right - 5;');
+});
+
+test('fractch check accepts a sprite that is really called mouse', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fractch-check-'));
+  try {
+    for (const name of ['Cat', 'mouse']) {
+      fs.mkdirSync(path.join(dir, name));
+      fs.writeFileSync(path.join(dir, name, 'main.fractch'), 'when flag {\n  go to "mouse";\n}\n');
+    }
+    assert.deepEqual((await checkProject({ buildDir: dir, fs })).problems, []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
