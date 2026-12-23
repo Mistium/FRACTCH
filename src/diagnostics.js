@@ -54,6 +54,8 @@ export const DIAGNOSTIC_CODES = {
   FR227: { severity: 'error', title: 'Invalid block structure' },
   FR228: { severity: 'warning', title: 'List syntax on a variable' },
   FR230: { severity: 'warning', title: 'Comment kept as a workspace comment' },
+  FR231: { severity: 'warning', title: 'Text in a number block' },
+  FR232: { severity: 'warning', title: 'Variable mistaken for a sprite property' },
   FR301: { severity: 'warning', title: 'Asset file problem' },
   FR302: { severity: 'error', title: 'Duplicate asset name' },
   FR303: { severity: 'warning', title: 'Watcher for a missing variable' },
