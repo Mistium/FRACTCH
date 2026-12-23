@@ -162,6 +162,23 @@ function listOptions(obj, prefix = '') {
 
 const CACHE_DIR = path.join(os.homedir(), '.cache', 'fractch', 'packager');
 
+// MistWarp's vite build supplies this module to its packager, so it has to export the same names.
+// Checkouts from before the branding moved here don't have (or need) those two files.
+export function packagerRuntimeModule(gui) {
+  const lines = [
+    'export const buildId = process.env.SCAFFOLDING_BUILD_ID;',
+    'export const development = false;',
+    'export const runtimeUrl = (name) => name;',
+  ];
+  const reexport = (names, file) => {
+    const full = path.join(gui, 'src', file);
+    if (fs.existsSync(full)) lines.push(`export { ${names} } from ${JSON.stringify(full)};`);
+  };
+  reexport('APP_NAME as appName, WEBSITE as website, ACCENT_COLOR as accentColor', 'lib/constants/brand.js');
+  reexport('default as copyrightNotice', 'packager/copyright-notice.js');
+  return lines.join('\n');
+}
+
 async function loadPackager(flagPath) {
   const gui = path.resolve(
     flagPath || process.env.FRACTCH_PACKAGER || path.join(os.homedir(), 'mistwarp', 'scratch-gui')
@@ -208,7 +225,8 @@ async function loadPackager(flagPath) {
         setup(build) {
           build.onResolve({ filter: /^virtual:packager-runtime$/ }, () => ({ path: 'runtime', namespace: 'fractch' }));
           build.onLoad({ filter: /.*/, namespace: 'fractch' }, () => ({
-            contents: 'export const buildId = process.env.SCAFFOLDING_BUILD_ID; export const development = false;',
+            contents: packagerRuntimeModule(gui),
+            resolveDir: gui,
           }));
         },
       },

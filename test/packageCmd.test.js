@@ -1,6 +1,9 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePackageArgs, coerceOption, storedSettings } from '../src/packageCmd.js';
+import { parsePackageArgs, coerceOption, storedSettings, packagerRuntimeModule } from '../src/packageCmd.js';
 
 const defaults = { turbo: false, framerate: 30, target: 'html', app: { windowTitle: '' } };
 
@@ -34,4 +37,24 @@ test('package defaults come from the stage _twconfig_ comment', () => {
     fencing: false,
   });
   assert.deepEqual(storedSettings(['no config']), {});
+});
+
+test('the packager runtime module follows what the MistWarp checkout has', () => {
+  const gui = fs.mkdtempSync(path.join(os.tmpdir(), 'fractch-gui-'));
+  try {
+    const old = packagerRuntimeModule(gui);
+    assert.match(old, /export const buildId/);
+    assert.match(old, /export const runtimeUrl/);
+    assert.doesNotMatch(old, /from/);
+
+    for (const file of ['src/lib/constants/brand.js', 'src/packager/copyright-notice.js']) {
+      fs.mkdirSync(path.dirname(path.join(gui, file)), { recursive: true });
+      fs.writeFileSync(path.join(gui, file), '');
+    }
+    const current = packagerRuntimeModule(gui);
+    for (const name of ['appName', 'website', 'accentColor', 'copyrightNotice'])
+      assert.match(current, new RegExp(`as ${name}\\b`));
+  } finally {
+    fs.rmSync(gui, { recursive: true });
+  }
 });
