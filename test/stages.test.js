@@ -79,3 +79,29 @@ test('previously saved Stage_2 headers build as separate stages', async () => {
     ]
   );
 });
+
+test('indexed stage aliases and explicit comment positions survive restoration', async () => {
+  const targets = [
+    stageTarget({ hat: flag(null) }),
+    spriteTarget('Stage', { hat: flag(null) }),
+    spriteTarget('Stage_2', { hat: flag(null) }),
+    stageTarget(
+      { hat: flag(null) },
+      {
+        comments: { note: { blockId: null, text: 'move', x: 30, y: 40, width: 200, height: 200, minimized: false } },
+      }
+    ),
+  ];
+  const { files } = await projectToFiles({ projectJson: { targets } });
+  const imports = [...files.keys()].filter((name) => name.endsWith('.fractch')).map((name) => `import "./${name}";`);
+  files.set('index.fractch', imports.join('\n'));
+  const file = 'Stage_3/main.fractch';
+  const text = new TextDecoder().decode(files.get(file));
+  files.set(file, text.replace('// move', 'comment "move" at 999,888;'));
+  const { projectJson } = await filesToProject(files);
+  assert.deepEqual(
+    projectJson.targets.map((t) => [t.isStage, t.name, Object.keys(t.blocks).length]),
+    targets.map((t) => [t.isStage, t.name, 1])
+  );
+  assert.equal(Object.values(projectJson.targets[3].comments)[0].x, 999);
+});

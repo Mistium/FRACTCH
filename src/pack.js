@@ -88,6 +88,8 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
   const commentAnchors = new Map();
   const commentSlots = new Map();
   const positionedComments = new Set();
+  const aliases = new Set(stages.values());
+  const markPositioned = (name, id) => positionedComments.add(`${aliases.has(name) ? 'Stage' : name}\u0000${id}`);
   const forComments = new Map();
   let totalScripts = 0;
   let parsedScripts = 0;
@@ -197,7 +199,7 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
           minimized: !!c.minimized,
           ...splitCommentText(c.text),
         };
-        if (c.positioned) positionedComments.add(`${manifestName}\u0000${cid}`);
+        if (c.positioned) markPositioned(manifestName, cid);
       }
       if (parsed.platform) {
         if (!manifest.meta || typeof manifest.meta !== 'object') manifest.meta = {};
@@ -342,7 +344,7 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
             minimized: !!c.minimized,
             ...splitCommentText(c.text),
           };
-          if (c.positioned) positionedComments.add(`${name}\u0000${cid}`);
+          if (c.positioned) markPositioned(name, cid);
           if (c.blockId && blocks[c.blockId]) blocks[c.blockId].comment = cid;
         }
       }
@@ -1017,7 +1019,10 @@ function ensureTargetsForScripts(manifest, scriptFiles) {
 function pruneManifestToScriptTargets(manifest, scriptFiles) {
   if (!Array.isArray(manifest.targets)) return;
   const imported = new Set();
-  for (const f of scriptFiles) imported.add(f.targetDir);
+  for (const f of scriptFiles) {
+    imported.add(f.targetDir);
+    if (f.headerTarget) imported.add(f.headerTarget);
+  }
   manifest.targets = manifest.targets.filter((t) => {
     if (t.isStage) return true;
     return imported.has(t.name) || imported.has(sanitize(t.name));
