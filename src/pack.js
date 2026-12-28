@@ -40,6 +40,7 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
   // Older trees use the same Stage header in each generated Stage_N directory.
   // Keep a distinct internal name through every name-keyed compilation pass.
   const stages = new Map();
+  const spriteAliases = new Set();
   if (!manifest && scriptFiles.some((f) => f.targetDir === 'Stage' && f.headerTarget === 'Stage')) {
     const names = new Set(scriptFiles.map((f) => f.headerTarget || f.targetDir));
     const dirs = new Set(
@@ -56,9 +57,17 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
     for (const file of scriptFiles) {
       if ((!file.headerTarget || file.headerTarget === 'Stage') && stages.has(file.targetDir))
         file.headerTarget = stages.get(file.targetDir);
+      if (stages.has(file.targetDir) && file.headerTarget === stages.get(file.targetDir)) {
+        const parsed = parseFractch(await vfs.readFile(file.fPath, 'utf8'));
+        if (parsed.spriteProps?.name === 'Stage') spriteAliases.add(file.headerTarget);
+      }
     }
   }
-  if (!manifest) manifest = synthesizeManifest(scriptFiles, new Set(stages.values()));
+  if (!manifest)
+    manifest = synthesizeManifest(
+      scriptFiles,
+      new Set([...stages.values()].filter((alias) => !spriteAliases.has(alias)))
+    );
   ensureTargetsForScripts(manifest, scriptFiles);
   if (fromIndex) pruneManifestToScriptTargets(manifest, scriptFiles);
 
@@ -379,6 +388,7 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
     const stage = newManifest.targets.find((t) => t.name === alias);
     if (stage) {
       stage.name = 'Stage';
+      if (spriteAliases.has(alias)) continue;
       newManifest.targets.splice(newManifest.targets.indexOf(stage), 1);
       newManifest.targets.push(stage);
     }
@@ -672,7 +682,7 @@ function autoRegisterExtensions(manifest) {
 
 function applyVarDecls(manifest, target, decls, cloudAliases) {
   for (const d of decls || []) {
-    const owner = d.cloud ? (manifest.targets || []).find((t) => t.isStage) || target : target;
+    const owner = d.cloud && !target.isStage ? (manifest.targets || []).find((t) => t.isStage) || target : target;
     if (!owner) continue;
     if (d.keep) {
       const has = (dict) =>

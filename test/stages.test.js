@@ -18,6 +18,7 @@ test('separate Stage directories retain scripts, assets, storage and target orde
         layerOrder: n - 1,
         extensionStorage: { demo: { n } },
         tempo: 60 + n,
+        variables: { ['v' + n]: ['☁ score' + n, n, true] },
         costumes: [
           {
             assetId,
@@ -33,7 +34,14 @@ test('separate Stage directories retain scripts, assets, storage and target orde
     );
   }
   const projectJson = {
-    targets: [stage(1), spriteTarget('Stage_2'), stage(2), spriteTarget('Anima1', {}, { layerOrder: 3 }), stage(3)],
+    targets: [
+      stage(1),
+      spriteTarget('Stage_2'),
+      spriteTarget('Stage', {}, { x: 42 }),
+      stage(2),
+      spriteTarget('Anima1', {}, { layerOrder: 3 }),
+      stage(3),
+    ],
   };
   const { files } = await projectToFiles({ projectJson, readAsset: (key) => assets.get(key) });
   const result = await filesToProject(files);
@@ -42,6 +50,7 @@ test('separate Stage directories retain scripts, assets, storage and target orde
     rebuilt.targets.map((t) => [t.name, t.layerOrder]),
     projectJson.targets.map((t) => [t.name, t.layerOrder])
   );
+  assert.equal(rebuilt.targets[2].x, 42);
   assert.deepEqual(await compareProjects(projectJson, rebuilt), []);
   for (const [i, t] of projectJson.targets.entries()) {
     if (!t.isStage) continue;
