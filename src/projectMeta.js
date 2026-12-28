@@ -22,7 +22,13 @@ export function extensionOf(p) {
 
 const safeFileName = (name) => String(name).replace(/[^a-zA-Z0-9-_]/g, '_') || 'font';
 
-const targetKey = (target) => (target.isStage ? STAGE_KEY : target.name);
+const metadataKeys = (targets) => {
+  let index = 0;
+  const keys = new Map(
+    targets.map((target) => [target, !target.isStage ? target.name : ++index === 1 ? STAGE_KEY : '\0stage' + index])
+  );
+  return (target) => keys.get(target);
+};
 
 const hashText = (text) => {
   let hash = 0x811c9dc5;
@@ -366,6 +372,9 @@ export async function writeProjectMetadata({ projectJson, readAsset, vfs, dir })
     diagnostics.push(diagnostic(code, message, { file: METADATA_FILE, ...extra }));
   const targets = Array.isArray(projectJson.targets) ? projectJson.targets : [];
   const metadata = {};
+  const targetKey = metadataKeys(targets);
+  const stages = targets.flatMap((t, index) => (t.isStage ? [{ index, layerOrder: t.layerOrder }] : []));
+  if (stages.length > 1) metadata.stages = stages;
 
   const sprites = targets.filter((target) => !target.isStage).map((target) => target.name);
   if (sprites.length > 1) metadata.spriteOrder = sprites;
@@ -439,6 +448,7 @@ const sortSprites = (manifest, order) => {
 function applyMetadata(manifest, metadata, fonts, positioned) {
   const targets = Array.isArray(manifest.targets) ? manifest.targets : [];
 
+  const targetKey = metadataKeys(targets);
   if (fonts.length) manifest.customFonts = fonts;
   else delete manifest.customFonts;
 
@@ -472,6 +482,26 @@ function applyMetadata(manifest, metadata, fonts, positioned) {
   }
 
   sortSprites(manifest, metadata.spriteOrder);
+  if (Array.isArray(metadata.stages)) {
+    const stages = manifest.targets.filter((t) => t.isStage);
+    const ordered = manifest.targets.filter((t) => !t.isStage);
+    if (
+      stages.length === metadata.stages.length &&
+      metadata.stages.every(
+        (s, i) =>
+          Number.isInteger(s?.index) &&
+          s.index >= 0 &&
+          s.index < targets.length &&
+          (!i || s.index > metadata.stages[i - 1].index)
+      )
+    ) {
+      metadata.stages.forEach(({ index, layerOrder }, i) => {
+        if (Number.isFinite(layerOrder)) stages[i].layerOrder = layerOrder;
+        ordered.splice(index, 0, stages[i]);
+      });
+      manifest.targets = ordered;
+    }
+  }
 }
 
 export async function readProjectMetadata({ vfs, dir, manifest, assets, positionedComments = new Set() }) {

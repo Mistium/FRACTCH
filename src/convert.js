@@ -39,7 +39,7 @@ export async function convertProject(projectJson, { outDir, fs: fsLike, config =
       }
     }
     proceduresMap.set(target.name, pMap);
-    procedureDefsByTarget.set(target.name, defIdToProc);
+    procedureDefsByTarget.set(target, defIdToProc);
 
     for (const [id, b] of Object.entries(blocks)) {
       if (!b || b.parent) continue;
@@ -88,7 +88,7 @@ export async function convertProject(projectJson, { outDir, fs: fsLike, config =
     const prelude = emitTargetPrelude({
       projectJson,
       target,
-      monitors: monitorsByTarget.get(target.name) || [],
+      monitors: target.isStage && target !== stageTarget ? [] : monitorsByTarget.get(target.name) || [],
       workspaceComments: workspaceComments.filter((c) => workspaceById.has(c.id)),
     });
 
@@ -153,7 +153,7 @@ export async function convertProject(projectJson, { outDir, fs: fsLike, config =
       const subgraph = subgraphs.get(topBlockId);
 
       const procLabel =
-        hatOpcode === 'procedures_definition' ? procedureDefsByTarget.get(target.name)?.get(topBlockId) || null : null;
+        hatOpcode === 'procedures_definition' ? procedureDefsByTarget.get(target)?.get(topBlockId) || null : null;
       const entry = membership.entryFor(topBlockId);
       if (entry.module && STDLIB_MODULES[entry.module]) {
         stdlibModules.add(entry.module);

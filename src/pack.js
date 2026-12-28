@@ -37,7 +37,37 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
   let manifest = hasManifest ? JSON.parse(await vfs.readFile(manifestPath, 'utf8')) : null;
 
   const { files: scriptFiles, fromIndex } = await collectScriptFiles(vfs, buildDir, manifest, report);
-  if (!manifest) manifest = synthesizeManifest(scriptFiles);
+  // Older trees use the same Stage header in each generated Stage_N directory.
+  // Keep a distinct internal name through every name-keyed compilation pass.
+  const stages = new Map();
+  const spriteAliases = new Set();
+  if (!manifest && scriptFiles.some((f) => f.targetDir === 'Stage' && f.headerTarget === 'Stage')) {
+    const names = new Set(scriptFiles.map((f) => f.headerTarget || f.targetDir));
+    const dirs = new Set(
+      scriptFiles
+        .filter((f) => f.headerTarget === 'Stage' && /^Stage_[1-9]\d*$/.test(f.targetDir))
+        .map((f) => f.targetDir)
+    );
+    for (const dir of [...dirs].sort((a, b) => Number(a.slice(6)) - Number(b.slice(6)))) {
+      let alias = dir;
+      while (names.has(alias)) alias += '_';
+      names.add(alias);
+      stages.set(dir, alias);
+    }
+    for (const file of scriptFiles) {
+      if ((!file.headerTarget || file.headerTarget === 'Stage') && stages.has(file.targetDir))
+        file.headerTarget = stages.get(file.targetDir);
+      if (stages.has(file.targetDir) && file.headerTarget === stages.get(file.targetDir)) {
+        const parsed = parseFractch(await vfs.readFile(file.fPath, 'utf8'));
+        if (parsed.spriteProps?.name === 'Stage') spriteAliases.add(file.headerTarget);
+      }
+    }
+  }
+  if (!manifest)
+    manifest = synthesizeManifest(
+      scriptFiles,
+      new Set([...stages.values()].filter((alias) => !spriteAliases.has(alias)))
+    );
   ensureTargetsForScripts(manifest, scriptFiles);
   if (fromIndex) pruneManifestToScriptTargets(manifest, scriptFiles);
 
@@ -58,6 +88,8 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
   const commentAnchors = new Map();
   const commentSlots = new Map();
   const positionedComments = new Set();
+  const aliases = new Set(stages.values());
+  const markPositioned = (name, id) => positionedComments.add(`${aliases.has(name) ? 'Stage' : name}\u0000${id}`);
   const forComments = new Map();
   let totalScripts = 0;
   let parsedScripts = 0;
@@ -67,8 +99,9 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
     const content = await vfs.readFile(fPath, 'utf8');
     const headerInfo = parseHeaderInfo(content);
     const manifestTarget =
-      (headerInfo?.target != null ? (manifest?.targets || []).find((t) => t.name === headerInfo.target) : null) ||
-      findManifestTargetForDir(manifest, targetDir);
+      (scriptFile.headerTarget != null
+        ? (manifest?.targets || []).find((t) => t.name === scriptFile.headerTarget)
+        : null) || findManifestTargetForDir(manifest, targetDir);
     if (!manifestTarget) continue;
     const manifestName = manifestTarget.name;
     totalScripts++;
@@ -166,7 +199,7 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
           minimized: !!c.minimized,
           ...splitCommentText(c.text),
         };
-        if (c.positioned) positionedComments.add(`${manifestName}\u0000${cid}`);
+        if (c.positioned) markPositioned(manifestName, cid);
       }
       if (parsed.platform) {
         if (!manifest.meta || typeof manifest.meta !== 'object') manifest.meta = {};
@@ -311,7 +344,7 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
             minimized: !!c.minimized,
             ...splitCommentText(c.text),
           };
-          if (c.positioned) positionedComments.add(`${name}\u0000${cid}`);
+          if (c.positioned) markPositioned(name, cid);
           if (c.blockId && blocks[c.blockId]) blocks[c.blockId].comment = cid;
         }
       }
@@ -353,6 +386,15 @@ export async function buildProjectFromBuildDir({ buildDir, fs: fsLike, prune = t
     if (t && !(newManifest.targets || []).some((x) => x.name === newName)) t.name = newName;
   }
 
+  for (const alias of stages.values()) {
+    const stage = newManifest.targets.find((t) => t.name === alias);
+    if (stage) {
+      stage.name = 'Stage';
+      if (spriteAliases.has(alias)) continue;
+      newManifest.targets.splice(newManifest.targets.indexOf(stage), 1);
+      newManifest.targets.push(stage);
+    }
+  }
   if (prune) pruneUnusedAssets(newManifest, report);
   for (const t of newManifest.targets || []) {
     if (!Array.isArray(t.costumes) || t.costumes.length === 0) {
@@ -642,7 +684,7 @@ function autoRegisterExtensions(manifest) {
 
 function applyVarDecls(manifest, target, decls, cloudAliases) {
   for (const d of decls || []) {
-    const owner = d.cloud ? (manifest.targets || []).find((t) => t.isStage) || target : target;
+    const owner = d.cloud && !target.isStage ? (manifest.targets || []).find((t) => t.isStage) || target : target;
     if (!owner) continue;
     if (d.keep) {
       const has = (dict) =>
@@ -928,7 +970,7 @@ function isInside(absPath, dir) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-function synthesizeManifest(scriptFiles) {
+function synthesizeManifest(scriptFiles, stages) {
   const targetNames = [];
   const seen = new Set();
   for (const f of scriptFiles) {
@@ -944,7 +986,7 @@ function synthesizeManifest(scriptFiles) {
   }
 
   return {
-    targets: targetNames.map((name, index) => makeTarget(name, index)),
+    targets: targetNames.map((name, index) => makeTarget(name, stages.has(name) ? 0 : index)),
     monitors: [],
     extensions: [],
     meta: {
@@ -977,7 +1019,10 @@ function ensureTargetsForScripts(manifest, scriptFiles) {
 function pruneManifestToScriptTargets(manifest, scriptFiles) {
   if (!Array.isArray(manifest.targets)) return;
   const imported = new Set();
-  for (const f of scriptFiles) imported.add(f.targetDir);
+  for (const f of scriptFiles) {
+    imported.add(f.targetDir);
+    if (f.headerTarget) imported.add(f.headerTarget);
+  }
   manifest.targets = manifest.targets.filter((t) => {
     if (t.isStage) return true;
     return imported.has(t.name) || imported.has(sanitize(t.name));

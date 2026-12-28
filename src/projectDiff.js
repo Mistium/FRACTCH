@@ -404,11 +404,15 @@ export async function compareProjects(before, after, { readBefore, readAfter } =
 
   const leftTargets = before.targets || [];
   const rightTargets = after.targets || [];
-  const byName = new Map(rightTargets.map((target) => [target.isStage ? '\u0000stage' : target.name, target]));
-  const order = (targets) => targets.map((target) => (target.isStage ? '\u0000stage' : target.name));
-  for (const target of leftTargets) {
-    const key = target.isStage ? '\u0000stage' : target.name;
-    const other = byName.get(key);
+  const order = (targets) => {
+    let stage = 0;
+    return targets.map((t) => (t.isStage ? 'stage:' + stage++ : 'sprite:' + t.name));
+  };
+  const leftKeys = order(leftTargets);
+  const rightKeys = order(rightTargets);
+  const byName = new Map(rightTargets.map((target, i) => [rightKeys[i], target]));
+  for (const [i, target] of leftTargets.entries()) {
+    const other = byName.get(leftKeys[i]);
     const where = target.isStage ? 'Stage' : `sprite ${JSON.stringify(target.name)}`;
     const say = sayFor(where, target.isStage ? 'Stage' : target.name);
     if (!other) {
@@ -421,14 +425,14 @@ export async function compareProjects(before, after, { readBefore, readAfter } =
     compareComments(target, other, say);
     compareScripts(target, other, say);
   }
-  for (const target of rightTargets) {
-    const key = target.isStage ? '\u0000stage' : target.name;
-    if (!leftTargets.some((item) => (item.isStage ? '\u0000stage' : item.name) === key)) {
+  const original = new Set(leftKeys);
+  for (const [i, target] of rightTargets.entries()) {
+    if (!original.has(rightKeys[i])) {
       const where = target.isStage ? 'Stage' : `sprite ${JSON.stringify(target.name)}`;
       sayFor(where, target.isStage ? 'Stage' : target.name)('', 'It would be added.');
     }
   }
-  if (!deepEqual(order(leftTargets), order(rightTargets)) && leftTargets.length === rightTargets.length) {
+  if (!deepEqual(leftKeys, rightKeys) && leftTargets.length === rightTargets.length) {
     report('targets', 'The order of the sprites would change.');
   }
   compareMonitors(before, after, report);
