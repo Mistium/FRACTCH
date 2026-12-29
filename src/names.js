@@ -129,7 +129,7 @@ export function resolveNames(calls, { isDeclared, isCustomBlock, assets }) {
   const visitCall = (node) => {
     if (!node || typeof node !== 'object') return;
     const callee = node.callee;
-    if (callee?.type === 'opcode' && !KNOWN_OPCODES.has(callee.name) && isCustomBlock(callee.name)) {
+    if (!node.isHat && callee?.type === 'opcode' && !KNOWN_OPCODES.has(callee.name) && isCustomBlock(callee.name)) {
       node.callee = { type: 'procedureCall', name: callee.name, line: callee.line };
     }
     const slot = Object.hasOwn(MENU_SLOTS, callee?.name ?? '') ? MENU_SLOTS[callee.name] : null;

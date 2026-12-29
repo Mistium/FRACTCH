@@ -47,6 +47,7 @@ import { KNOWN_OPCODES, MENU_OPCODES, VALIDATED_NAMESPACES } from './knownOpcode
 import {
   BUILTIN_SIGNATURES,
   coreSignature,
+  isHatType,
   isStatementType,
   isValueType,
   normalizeOpcodeTable,
@@ -2018,6 +2019,16 @@ export function buildTarget(context, targetId, text, inputOpts = {}) {
       const ns = opcodeNamespace(opcode);
       const sig = sigs.byOpcode.get(opcode);
       const entry = table.byOpcode.get(opcode);
+      if (id === cand.top && s.kind === 'explicit' && !s.chain) {
+        const type = sig?.blockType || entry?.shape;
+        if (type ? !isHatType(type) : entry?.hat === false) {
+          report('FR101', `'${opcode.replace('_', '.')}' can't start a 'when' script`, {
+            ...at(span),
+            hint: "use a hat or event block after 'when'",
+          });
+          continue;
+        }
+      }
       if (opcode === '__bare_value') {
         const word = String(b.fields?.VALUE?.[0] ?? '');
         if (identMap.has(word)) {

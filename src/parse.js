@@ -1,4 +1,5 @@
 import { isBooleanInput, isHiddenShadowOpcode } from './shadowDefaults.js';
+import { HAT_OPCODES, KNOWN_OPCODES } from './knownOpcodes.js';
 import { STDLIB_METHODS } from './stdlib/index.js';
 import { PHRASE_WORDS, parsePhrase } from './phrases.js';
 
@@ -1730,7 +1731,24 @@ class Parser {
 
   parseHatSpec() {
     this.skipWS();
-    const word = this.peekWord();
+    const start = this.i;
+    const word = this.tryIdentifier();
+    if (word && this.tryChar('.')) {
+      let opcode = `${word}_${this.expectIdentifier()}`;
+      while (this.tryChar('.')) opcode += `_${this.expectIdentifier()}`;
+      if (KNOWN_OPCODES.has(opcode) && !HAT_OPCODES.has(opcode)) {
+        this.fail(
+          `'${opcode.replace('_', '.')}' can't start a 'when' script`,
+          "use a hat or event block after 'when'",
+          'FR101'
+        );
+      }
+      this.expectChar('(');
+      const args = this.parseKeyedArgs();
+      this.expectChar(')');
+      return { ...makeCall(opcode, args, this.lineAt(start)), isHat: true, span: [start, this.i] };
+    }
+    this.restore(start);
     if (word === 'flag') {
       this.tryIdentifier();
       return makeCall('event_whenflagclicked', []);

@@ -738,6 +738,115 @@ test('extension calls use getInfo signatures for positional, case-folded and men
   assert.ok(codes.includes('FR204'));
 });
 
+test('extension hats use when headers and keep their inputs, positions and attached stacks', async () => {
+  const manifest = await packFiles({
+    'Stage/main.fractch': [
+      'script at 10,20 { DragoNodeFS.whenTemporaryFileLost(FILES: shadow DragoNodeFS.lostFiles()); say "lost"; }',
+      'script at 10,120 { SPeventsPlus.whenStopped(); }',
+      'script at 10,220 { SPeventsPlus.whenScreenChanges(field MODE: "full"); }',
+      'script at 10,320 { SPeventsPlus.whenReady(); }',
+    ].join('\n'),
+  });
+  const ctx = liveContext(manifest);
+  const { id, blocks } = ctx.targets[0];
+  assert.doesNotMatch(emitTarget(ctx, id).text, /when (DragoNodeFS|SPeventsPlus)\./);
+  ctx.extensionSignatures = {
+    DragoNodeFS: {
+      blocks: [
+        { opcode: 'whenTemporaryFileLost', blockType: 'hat', arguments: { FILES: { type: 'string' } } },
+        { opcode: 'lostFiles', blockType: 'reporter' },
+      ],
+    },
+    SPeventsPlus: {
+      blocks: [
+        { opcode: 'whenStopped', blockType: 'event' },
+        { opcode: 'whenScreenChanges', blockType: 'hat', arguments: { MODE: { menu: 'screen' } } },
+        { opcode: 'whenReady', blockType: 'command' },
+      ],
+      menus: { screen: ['full', 'small'] },
+    },
+  };
+  const emitted = emitTarget(ctx, id);
+  assert.deepEqual(emitted.lockedScripts, []);
+  assert.ok(
+    emitted.text.includes(
+      'when DragoNodeFS.whenTemporaryFileLost(shadow DragoNodeFS.lostFiles()) at 10,20 {\n  say "lost";'
+    )
+  );
+  assert.ok(emitted.text.includes('when SPeventsPlus.whenStopped() at 10,120 {'));
+  assert.ok(emitted.text.includes('when SPeventsPlus.whenScreenChanges("full") at 10,220 {'));
+  assert.ok(emitted.text.includes('script at 10,320 {\n  SPeventsPlus.whenReady();'));
+  const lost = topOf(emitted.text, emitted.sourceMap, 'when DragoNodeFS');
+  const screen = topOf(emitted.text, emitted.sourceMap, 'when SPeventsPlus.whenScreenChanges');
+  const reporter = blocks[lost].inputs.FILES[1];
+  assert.equal(findInSourceMap(emitted.sourceMap, emitted.text.indexOf('lostFiles')).id, reporter);
+  const rebuilt = buildTarget(ctx, id, emitted.text, { previous: emitted, fastUnchanged: false });
+  assert.deepEqual(errors(rebuilt), []);
+  assert.deepEqual(rebuilt.target.blocks, blocks);
+  assert.equal(rebuilt.sourceMap.blocks[lost].from, emitted.sourceMap.blocks[lost].from);
+  const edited = buildTarget(ctx, id, emitted.text.replace('"lost"', '"found"').replace('"full"', '"small"'), {
+    previous: emitted,
+    verifyRoundTrip: true,
+  });
+  assert.deepEqual(errors(edited), []);
+  const after = edited.target.blocks;
+  assert.deepEqual(after[lost].inputs.FILES, [1, reporter]);
+  assert.equal(after[reporter].shadow, true);
+  assert.equal(after[after[lost].next].inputs.MESSAGE[1][1], 'found');
+  assert.deepEqual(after[screen].fields.MODE, ['small']);
+});
+
+test('when headers reject known commands and reporters but loose scripts still accept them', () => {
+  const ctx = liveContext({ targets: [{ isStage: true, name: 'Stage', blocks: {} }] });
+  const id = ctx.targets[0].id;
+  const options = {
+    extensions: EXTENSIONS,
+    opcodes: { extra_reset: { hat: false, inputs: [] } },
+    verifyRoundTrip: true,
+  };
+  for (const call of ['myext.double(4)', 'myext.paint("red", "pen")', 'extra.reset()']) {
+    const invalid = buildTarget(ctx, id, `when ${call} { say 1; }`, options);
+    assert.deepEqual(
+      errors(invalid).map((d) => d.code),
+      ['FR101']
+    );
+    assert.deepEqual(errors(buildTarget(ctx, id, `script { ${call}; }`, options)), []);
+  }
+  assert.deepEqual(errors(buildTarget(ctx, id, 'when unknown.ready() {}')), []);
+  for (const call of ['looks.show()', 'sensing.timer()']) {
+    const parsed = parseFractch(`when ${call} { say 1; }\nwhen flag {}`);
+    assert.equal(parsed.errors[0]?.code, 'FR101');
+    assert.equal(parsed.scripts.length, 1);
+    assert.equal(parsed.calls[0].callee.name, 'event_whenflagclicked');
+  }
+  assert.deepEqual(parseFractch('when event.whenstageclicked() {}').errors, []);
+});
+
+test('a custom block with the same name cannot replace an explicit extension hat', async () => {
+  const text = 'def @e_go() {}\nwhen e.go() { @e_go(); }';
+  const manifest = await packFiles({ 'Stage/main.fractch': text });
+  const ctx = liveContext(manifest);
+  const { id, blocks } = ctx.targets[0];
+  const hat = Object.values(blocks).find((b) => b.opcode === 'e_go');
+  assert.ok(hat?.topLevel);
+  assert.equal(blocks[hat.next].opcode, 'procedures_call');
+  ctx.extensionSignatures = { e: { blocks: [{ opcode: 'go', blockType: 'event' }] } };
+  const emitted = emitTarget(ctx, id);
+  assert.deepEqual(emitted.lockedScripts, []);
+  const rebuilt = buildTarget(ctx, id, emitted.text, { previous: emitted, fastUnchanged: false });
+  assert.deepEqual(errors(rebuilt), []);
+  assert.deepEqual(rebuilt.target.blocks, blocks);
+});
+
+test('a dotted hat name is always an opcode, even if its namespace is a keyword or a list', () => {
+  const parsed = parseFractch('var key = [];\nwhen key.add("item") { say 1; }\nwhen key space {}');
+  assert.deepEqual(parsed.errors, []);
+  assert.deepEqual(
+    parsed.scripts.map((s) => s.calls[0].callee.name),
+    ['key_add', 'event_whenkeypressed']
+  );
+});
+
 test('source maps point at statements and expressions in both directions', async () => {
   const { ctx, cat } = await catContext();
   const emitted = emitTarget(ctx, cat.id);
