@@ -801,10 +801,10 @@ test('when headers reject known commands and reporters but loose scripts still a
   const id = ctx.targets[0].id;
   const options = {
     extensions: EXTENSIONS,
-    opcodes: { motion_movesteps: { hat: false, inputs: ['STEPS'] } },
+    opcodes: { extra_reset: { hat: false, inputs: [] } },
     verifyRoundTrip: true,
   };
-  for (const call of ['myext.double(4)', 'myext.paint("red", "pen")', 'motion.movesteps(10)']) {
+  for (const call of ['myext.double(4)', 'myext.paint("red", "pen")', 'extra.reset()']) {
     const invalid = buildTarget(ctx, id, `when ${call} { say 1; }`, options);
     assert.deepEqual(
       errors(invalid).map((d) => d.code),
@@ -813,6 +813,29 @@ test('when headers reject known commands and reporters but loose scripts still a
     assert.deepEqual(errors(buildTarget(ctx, id, `script { ${call}; }`, options)), []);
   }
   assert.deepEqual(errors(buildTarget(ctx, id, 'when unknown.ready() {}')), []);
+  for (const call of ['looks.show()', 'sensing.timer()']) {
+    const parsed = parseFractch(`when ${call} { say 1; }\nwhen flag {}`);
+    assert.equal(parsed.errors[0]?.code, 'FR101');
+    assert.equal(parsed.scripts.length, 1);
+    assert.equal(parsed.calls[0].callee.name, 'event_whenflagclicked');
+  }
+  assert.deepEqual(parseFractch('when event.whenstageclicked() {}').errors, []);
+});
+
+test('a custom block with the same name cannot replace an explicit extension hat', async () => {
+  const text = 'def @e_go() {}\nwhen e.go() { @e_go(); }';
+  const manifest = await packFiles({ 'Stage/main.fractch': text });
+  const ctx = liveContext(manifest);
+  const { id, blocks } = ctx.targets[0];
+  const hat = Object.values(blocks).find((b) => b.opcode === 'e_go');
+  assert.ok(hat?.topLevel);
+  assert.equal(blocks[hat.next].opcode, 'procedures_call');
+  ctx.extensionSignatures = { e: { blocks: [{ opcode: 'go', blockType: 'event' }] } };
+  const emitted = emitTarget(ctx, id);
+  assert.deepEqual(emitted.lockedScripts, []);
+  const rebuilt = buildTarget(ctx, id, emitted.text, { previous: emitted, fastUnchanged: false });
+  assert.deepEqual(errors(rebuilt), []);
+  assert.deepEqual(rebuilt.target.blocks, blocks);
 });
 
 test('a dotted hat name is always an opcode, even if its namespace is a keyword or a list', () => {
