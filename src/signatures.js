@@ -147,6 +147,7 @@ export function normalizeOpcodeTable(table) {
       fields: info.fields ? fields : null,
       order: nameList(info.args) || null,
       mutationInputs: info.mutationInputs || null,
+      hat: info.hat,
       shape: info.shape || info.blockType || (info.hat ? 'hat' : null),
       variadic: info.variadic || null,
       shadows,

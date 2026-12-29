@@ -796,6 +796,25 @@ test('extension hats use when headers and keep their inputs, positions and attac
   assert.deepEqual(after[screen].fields.MODE, ['small']);
 });
 
+test('when headers reject known commands and reporters but loose scripts still accept them', () => {
+  const ctx = liveContext({ targets: [{ isStage: true, name: 'Stage', blocks: {} }] });
+  const id = ctx.targets[0].id;
+  const options = {
+    extensions: EXTENSIONS,
+    opcodes: { motion_movesteps: { hat: false, inputs: ['STEPS'] } },
+    verifyRoundTrip: true,
+  };
+  for (const call of ['myext.double(4)', 'myext.paint("red", "pen")', 'motion.movesteps(10)']) {
+    const invalid = buildTarget(ctx, id, `when ${call} { say 1; }`, options);
+    assert.deepEqual(
+      errors(invalid).map((d) => d.code),
+      ['FR101']
+    );
+    assert.deepEqual(errors(buildTarget(ctx, id, `script { ${call}; }`, options)), []);
+  }
+  assert.deepEqual(errors(buildTarget(ctx, id, 'when unknown.ready() {}')), []);
+});
+
 test('a dotted hat name is always an opcode, even if its namespace is a keyword or a list', () => {
   const parsed = parseFractch('var key = [];\nwhen key.add("item") { say 1; }\nwhen key space {}');
   assert.deepEqual(parsed.errors, []);
