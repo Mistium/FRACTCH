@@ -1730,7 +1730,17 @@ class Parser {
 
   parseHatSpec() {
     this.skipWS();
-    const word = this.peekWord();
+    const start = this.i;
+    const word = this.tryIdentifier();
+    if (word && this.tryChar('.')) {
+      let opcode = `${word}_${this.expectIdentifier()}`;
+      while (this.tryChar('.')) opcode += `_${this.expectIdentifier()}`;
+      this.expectChar('(');
+      const args = this.parseKeyedArgs();
+      this.expectChar(')');
+      return { ...makeCall(opcode, args, this.lineAt(start)), span: [start, this.i] };
+    }
+    this.restore(start);
     if (word === 'flag') {
       this.tryIdentifier();
       return makeCall('event_whenflagclicked', []);

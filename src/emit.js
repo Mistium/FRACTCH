@@ -8,6 +8,7 @@ import {
   scriptLocalScope,
 } from './stringify.js';
 import { synthesizeProccode } from './buildBlocks.js';
+import { isHatType } from './signatures.js';
 
 export function emitScriptFile({ target, script, subgraph, index, context, cfg = {} }) {
   const body = emitScriptBody({ script, subgraph, context, cfg });
@@ -235,13 +236,13 @@ export function emitScriptBody({ script, subgraph, context, cfg = {} }) {
     body = inner ? `${lead}${sig}${at} {\n${indentBlock(inner)}\n}` : `${lead}${sig}${at} {}`;
   } else {
     const top = subgraph[topBlockId];
-    const sugar = top ? whenSugarFor(top, context, subgraph, S) : null;
-    if (sugar) {
+    const header = top ? whenHeaderFor(top, topBlockId, context, subgraph, S) : null;
+    if (header) {
       let rest = top.next ? S.renderBody(subgraph, top.next, cfg) : '';
       const { lines: above, moved } = leadingCommentRun(context?.blockComments?.get(topBlockId));
       rest = prependComments(moved, rest);
       const lead = above.map((text) => `${text}\n`).join('');
-      body = `${lead}when ${sugar}${atText(top)} {\n${indentBlock(rest)}\n}`;
+      body = `${lead}when ${header}${atText(top)} {\n${indentBlock(rest)}\n}`;
     } else {
       const inner = renderFallbackBody(subgraph, topBlockId, cfg, context, S);
       body = `script${atText(top)} {\n${indentBlock(inner)}\n}`;
@@ -438,10 +439,13 @@ function nameToken(name) {
   return BARE_NAME_RE.test(name) && name !== 'at' ? name : JSON.stringify(name);
 }
 
-function whenSugarFor(block, context, subgraph, S) {
+function whenHeaderFor(block, id, context, subgraph, S) {
   const op = block.opcode;
   const fields = block.fields || {};
   const inputs = Object.keys(block.inputs || {});
+  if (isHatType(context.signatures?.get(op)?.blockType) && !inputs.some((name) => name.startsWith('SUBSTACK'))) {
+    return S.stringifyBlockCall(block, subgraph, id, true);
+  }
   if (op === 'event_whengreaterthan' && !block.mutation && inputs.length === 1 && inputs[0] === 'VALUE') {
     const menu = String(fields.WHENGREATERTHANMENU?.[0] ?? '').toLowerCase();
     if (menu === 'loudness' || menu === 'timer') {
